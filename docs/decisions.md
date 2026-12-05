@@ -249,3 +249,12 @@ Built per `mobile/design/android-handoff.md`, with the look in `mobile/design/bl
 - **Recent items (Robert's call):** up to 30, each kept 30 days after it was last opened, with a clear button. Unlike the extension, the text is stored with the item (IndexedDB, on the phone) so it reopens without fetching again. Android cloud backup and device transfer are switched off, so none of it leaves the phone.
 - **Not yet:** Natural voices (phase 2), screen-off listening and lock-screen controls (phase 2; CitySteps Reader measured on the S23 FE that one long audio file survives the lock screen and a chain of short ones does not), a Content Security Policy for the WebView (needs testing on the phone).
 - **Build:** GitHub Actions builds a debug APK on every push, signed with a fixed debug key kept in the private repository so each build installs over the last.
+
+# Documents: PDF, EPUB, Word, text (2026-12-05)
+
+Robert: "I need a way to parse and read documents and web pages", then "academic PDFs and PDFs with tables as well as PDFs that are formatted into columns".
+
+- **PDF** uses the layout parser from Robert's CitySteps Reader (tuned on his own papers and staff reports), ported to `src/documents/` with PDF.js 6.3.289 (the version CitySteps measured on the S23 FE) in a Web Worker. Added here: up to two gutters (three-column pages), superscript footnote markers stripped, and tables read aloud row by row with the first row as column headers when it looks like one. References, footnotes, figures, captions and contents are set aside and counted in one quiet line.
+- **EPUB** (DRM-free; font obfuscation allowed, real DRM refused with an explanation), **DOCX**, **text and Markdown**.
+- **Ways in:** "Open a document" on Home, Share or "Open with" from other apps (`FileInPlugin`, private cache copy deleted after reading), and PDF links shared from Chrome.
+- **Not yet:** scanned PDFs (CitySteps has on-phone OCR that can be ported), tuning on Robert's real PDFs, PDF.js in the WebView worker untested on the phone.

@@ -4,7 +4,8 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi } from 'vitest';
 import { interpretShared, firstWords } from '../mobile/web/lib/shared-input.js';
-import { articleFromHtml, fetchArticle, ArticleError } from '../mobile/web/lib/article.js';
+import { articleFromHtml, fetchArticle, pdfNameOf, ArticleError } from '../mobile/web/lib/article.js';
+import { runPdfWorker } from '../mobile/web/lib/documents.js';
 import { NativeTtsEngine } from '../mobile/web/lib/native-tts-engine.js';
 import { prune, itemKey, normaliseUrl, createHistory, HISTORY } from '../mobile/web/lib/history.js';
 import { loadPrefs, savePrefs, updatePrefs, PREFS_KEY } from '../mobile/web/lib/prefs.js';
@@ -80,12 +81,77 @@ describe('a shared web page', () => {
     await expect(fetchArticle('https://x.ca/', http)).rejects.toMatchObject({ code: 'offline' });
     http.get.mockResolvedValueOnce({ status: 404, headers: {}, data: '' });
     await expect(fetchArticle('https://x.ca/', http)).rejects.toMatchObject({ code: 'http' });
-    http.get.mockResolvedValueOnce({ status: 200, headers: { 'Content-Type': 'application/pdf' }, data: '' });
+    // A type Lector cannot read is still "not a web page". (A PDF is no longer one: see below.)
+    http.get.mockResolvedValueOnce({ status: 200, headers: { 'Content-Type': 'application/zip' }, data: '' });
     await expect(fetchArticle('https://x.ca/', http)).rejects.toMatchObject({ code: 'not-html' });
+    http.get.mockResolvedValueOnce({ status: 200, headers: { 'Content-Type': 'application/octet-stream' }, data: '' });
+    await expect(fetchArticle('https://x.ca/file.bin', http)).rejects.toMatchObject({ code: 'not-html' });
     http.get.mockResolvedValueOnce({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8' }, data: ARTICLE, url: 'https://x.ca/final' });
     const a = await fetchArticle('https://x.ca/', http);
     expect(a.blocks.length).toBeGreaterThan(1);
     expect(http.get.mock.calls.at(-1)[0]).toMatchObject({ url: 'https://x.ca/', responseType: 'text' });
+  });
+});
+
+describe('a link to a PDF', () => {
+  const b64 = (u8) => Buffer.from(u8).toString('base64');
+  const PDF = new TextEncoder().encode('%PDF-1.4 fake');
+  it('is fetched again as bytes (base64 from the native layer) and handed to the document reader', async () => {
+    const http = { get: vi.fn() };
+    http.get.mockResolvedValueOnce({ status: 200, headers: { 'Content-Type': 'application/pdf' }, data: '' });
+    http.get.mockResolvedValueOnce({ status: 200, headers: { 'Content-Type': 'application/pdf' }, data: b64(PDF) });
+    const a = await fetchArticle('https://www.toronto.ca/legdocs/mmis/2026/pg/bgrd/report%20one.pdf?x=1', http);
+    expect(a.kind).toBe('pdf-bytes');
+    expect(a.name).toBe('report one.pdf');
+    expect([...a.bytes]).toEqual([...PDF]);
+    expect(http.get.mock.calls[1][0]).toMatchObject({ responseType: 'arraybuffer' });
+  });
+  it('also when the type is octet-stream and the address ends in .pdf', async () => {
+    const http = { get: vi.fn() };
+    http.get.mockResolvedValueOnce({ status: 200, headers: { 'content-type': 'application/octet-stream' }, data: '' });
+    http.get.mockResolvedValueOnce({ status: 200, headers: {}, data: b64(PDF) });
+    expect((await fetchArticle('https://x.ca/a/b.pdf', http)).kind).toBe('pdf-bytes');
+  });
+  it('reports a failed second fetch, an empty body and bad base64 by code', async () => {
+    const pdf = { status: 200, headers: { 'content-type': 'application/pdf' }, data: '' };
+    const http = { get: vi.fn() };
+    http.get.mockResolvedValueOnce(pdf).mockRejectedValueOnce(new Error('gone'));
+    await expect(fetchArticle('https://x.ca/a.pdf', http)).rejects.toMatchObject({ code: 'offline' });
+    http.get.mockResolvedValueOnce(pdf).mockResolvedValueOnce({ status: 503, headers: {}, data: '' });
+    await expect(fetchArticle('https://x.ca/a.pdf', http)).rejects.toMatchObject({ code: 'http' });
+    http.get.mockResolvedValueOnce(pdf).mockResolvedValueOnce({ status: 200, headers: {}, data: '' });
+    await expect(fetchArticle('https://x.ca/a.pdf', http)).rejects.toMatchObject({ code: 'no-text' });
+    http.get.mockResolvedValueOnce(pdf).mockResolvedValueOnce({ status: 200, headers: {}, data: '***' });
+    await expect(fetchArticle('https://x.ca/a.pdf', http)).rejects.toMatchObject({ code: 'no-text' });
+  });
+  it('names the file from the address, or the site', () => {
+    expect(pdfNameOf('https://x.ca/')).toBe('x.ca.pdf');
+    expect(pdfNameOf('https://x.ca/docs/Plan')).toBe('Plan.pdf');
+  });
+});
+
+describe('the PDF worker bridge', () => {
+  const fakeWorker = (reply) => () => {
+    const w = { terminate: vi.fn(), postMessage(msg) { queueMicrotask(() => reply(w, msg)); } };
+    return w;
+  };
+  it('relays page progress and resolves with the result; the caller keeps its bytes', async () => {
+    const seen = [];
+    const bytes = new Uint8Array([1, 2, 3]);
+    const w = fakeWorker((w, m) => {
+      w.onmessage({ data: { id: m.id, progress: { page: 1, total: 2 } } });
+      w.onmessage({ data: { id: m.id + 99, done: true, result: 'other' } }); // someone else's reply is ignored
+      w.onmessage({ data: { id: m.id, done: true, result: { blocks: [] } } });
+    });
+    const out = await runPdfWorker(bytes, (p, n) => seen.push([p, n]), w);
+    expect(out).toEqual({ blocks: [] });
+    expect(seen).toEqual([[1, 2]]);
+    expect(bytes.length).toBe(3);
+  });
+  it('turns a worker failure into a document error, and a password PDF into its own code', async () => {
+    await expect(runPdfWorker(new Uint8Array(1), null, fakeWorker((w, m) => w.onmessage({ data: { id: m.id, error: 'unreadable' } })))).rejects.toMatchObject({ code: 'unreadable' });
+    await expect(runPdfWorker(new Uint8Array(1), null, fakeWorker((w, m) => w.onmessage({ data: { id: m.id, error: 'password' } })))).rejects.toMatchObject({ code: 'password' });
+    await expect(runPdfWorker(new Uint8Array(1), null, () => { throw new Error('no workers'); })).rejects.toMatchObject({ code: 'unreadable' });
   });
 });
 
@@ -191,6 +257,23 @@ describe('recent items', () => {
     expect((await h.get(id)).position).toBe(0); // forgotten, so it starts again
     await h.clear();
     expect(await h.list(at(0))).toEqual([]);
+  });
+});
+
+describe('recent documents', () => {
+  it('a document is kept with its text and notes, keyed by content, so it reopens without the file', async () => {
+    const h = createHistory();
+    const blocks = [{ id: 0, type: 'heading', text: 'Findings', level: 1 }, { id: 1, type: 'paragraph', text: 'The report says so.' }];
+    const notes = { setAside: { references: 4 }, scanPages: [3] };
+    const id = await h.save({ kind: 'document', title: 'Staff report', source: 'PDF \u00b7 12 pages', blocks, notes, sentences: 2 });
+    expect(id).toBe(itemKey({ kind: 'text', blocks }));
+    expect(await h.save({ kind: 'document', title: 'Staff report', source: 'PDF \u00b7 12 pages', blocks, notes, sentences: 2 })).toBe(id);
+    const got = await h.get(id);
+    expect(got).toMatchObject({ kind: 'document', source: 'PDF \u00b7 12 pages', notes, blocks });
+    const listed = (await h.list()).find((x) => x.id === id);
+    expect(listed.blocks).toBeUndefined();
+    expect(listed.kind).toBe('document');
+    await h.remove(id);
   });
 });
 

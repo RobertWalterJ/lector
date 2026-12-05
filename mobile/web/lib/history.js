@@ -24,7 +24,10 @@ export function prune(items, now = Date.now()) {
   return { keep, drop };
 }
 
-/** The same address, or the same pasted text, is one item: opening it again updates it. */
+/**
+ * The same address, or the same pasted text, is one item: opening it again updates it. A document
+ * is keyed by its content, like pasted text, so reopening it never needs the original file.
+ */
 export function itemKey({ kind, url, blocks }) {
   if (kind === 'url' && url) return `url:${normaliseUrl(url)}`;
   return `text:${hashText((blocks ?? []).map((b) => b.text).join('\n'))}`;
@@ -89,10 +92,10 @@ export function createHistory(idb = globalThis.indexedDB) {
       return (await tx('readonly', (s) => s.get(id))) ?? null;
     },
     /** Adds or refreshes an item. Returns its id. */
-    async save({ kind, url = '', title, source = '', blocks, position = 0, sentences = 0 }, now = Date.now()) {
+    async save({ kind, url = '', title, source = '', blocks, position = 0, sentences = 0, notes = null }, now = Date.now()) {
       const id = itemKey({ kind, url, blocks });
       const old = await this.get(id);
-      const item = { id, kind, url, title, source, blocks, position: old?.position ?? position, sentences, addedAt: old?.addedAt ?? now, openedAt: now };
+      const item = { id, kind, url, title, source, blocks, position: old?.position ?? position, sentences, ...(notes ? { notes } : {}), addedAt: old?.addedAt ?? now, openedAt: now };
       await tx('readwrite', (s) => s.put(item));
       await this.list(now);
       return id;

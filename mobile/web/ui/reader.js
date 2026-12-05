@@ -20,6 +20,12 @@ export function createReader(cb) {
   const state = h('div', { class: 'reader-state', attrs: { hidden: true } });
   const returnPill = h('button', { class: 'pill-return', attrs: { type: 'button', hidden: true }, on: { click: () => cb.onReturn() } }, icon('down', 18), h('span', { text: 'Back to reading' }));
   const area = h('div', { class: 'reading-area' }, reading, state, returnPill);
+  // One quiet line above the text, e.g. what was set aside from a PDF. Dismissible.
+  const noticeText = h('p', { class: 'notice-text' });
+  const notice = h('div', { class: 'reader-notice', attrs: { hidden: true } },
+    noticeText,
+    h('button', { class: 'icon-btn notice-close', attrs: { type: 'button', 'aria-label': 'Dismiss this note' }, on: { click: () => { notice.hidden = true; } } }, icon('x', 18)),
+  );
 
   const info = h('div', { class: 'transport-info', attrs: { 'aria-live': 'off' } });
   const prevBtn = h('button', { class: 'icon-btn transport-skip', attrs: { type: 'button', 'aria-label': 'Previous sentence' }, on: { click: () => cb.onPrev() } }, icon('prev', 26));
@@ -40,6 +46,7 @@ export function createReader(cb) {
 
   const el = h('section', { class: 'screen screen-reader', attrs: { 'aria-label': 'Reader', hidden: true } },
     h('header', { class: 'bar reader-bar' }, backBtn, h('div', { class: 'reader-heading' }, source, title), aaBtn),
+    notice,
     area,
     transport,
   );
@@ -64,7 +71,17 @@ export function createReader(cb) {
       source.textContent = src || '';
       title.textContent = ttl || '';
     },
-    /** status: null | {kind: 'loading', site} | {kind: 'error', message, retry} */
+    /** A quiet, dismissible line above the text. Empty or null hides it. */
+    setNotice(text) {
+      noticeText.textContent = text || '';
+      notice.hidden = !text;
+    },
+    /** Updates the loading line in place (page progress) without rebuilding the state. */
+    setLoadingTitle(text) {
+      const t = state.querySelector('.state-title');
+      if (t && !state.hidden) t.textContent = text;
+    },
+    /** status: null | {kind: 'loading', site?, title?} | {kind: 'error', message, retry} */
     setStatus(status) {
       state.replaceChildren();
       state.hidden = !status;
@@ -76,7 +93,7 @@ export function createReader(cb) {
       if (status.kind === 'loading') {
         state.append(
           h('div', { class: 'spinner', attrs: { 'aria-hidden': 'true' } }),
-          h('p', { class: 'state-title', text: 'Getting the article…' }),
+          h('p', { class: 'state-title', text: status.title || 'Getting the article…' }),
           status.site ? h('p', { class: 'state-sub', text: status.site }) : null,
         );
         state.setAttribute('role', 'status');

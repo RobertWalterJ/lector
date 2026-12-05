@@ -16,13 +16,13 @@ export function relativeDay(ts, now = Date.now()) {
 }
 
 /**
- * @param {{onRead: (text: string) => void, onOpen: (id: string) => void, onRemove: (id: string) => void,
+ * @param {{onRead: (text: string) => void, onFile: (file: File) => void, onOpen: (id: string) => void, onRemove: (id: string) => void,
  *          onClear: () => void, onSettings: () => void}} cb
  */
 export function createHome(cb) {
   const field = h('textarea', {
     class: 'paste',
-    attrs: { id: 'paste', rows: 6, placeholder: 'Paste text to read', 'aria-label': 'Paste text to read', autocapitalize: 'sentences', spellcheck: 'false' },
+    attrs: { id: 'paste', rows: 6, placeholder: 'Paste text or a web link', 'aria-label': 'Paste text or a web link', autocapitalize: 'sentences', spellcheck: 'false' },
   });
   const readBtn = h('button', { class: 'btn btn-primary', attrs: { type: 'button', disabled: true } }, 'Read aloud');
   const sync = () => {
@@ -35,6 +35,21 @@ export function createHome(cb) {
     cb.onRead(text);
   });
 
+  // A hidden file input behind a tactile button: PDF, EPUB, Word and text files.
+  const picker = h('input', {
+    class: 'visually-hidden',
+    attrs: {
+      type: 'file', id: 'doc-input', tabindex: '-1', 'aria-hidden': 'true',
+      accept: '.pdf,.epub,.docx,.txt,.md,application/pdf,application/epub+zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain',
+    },
+  });
+  picker.addEventListener('change', () => {
+    const file = picker.files?.[0];
+    picker.value = '';
+    if (file) cb.onFile(file);
+  });
+  const docBtn = h('button', { class: 'btn btn-secondary btn-doc', attrs: { type: 'button' }, on: { click: () => picker.click() } }, icon('file', 22), h('span', { text: 'Open a document' }));
+
   const settingsBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Voice and look' }, on: { click: () => cb.onSettings() } }, icon('sliders', 24));
   const list = h('ul', { class: 'recent-list' });
   const recent = h('section', { class: 'recent', attrs: { 'aria-labelledby': 'recent-label' } });
@@ -43,10 +58,12 @@ export function createHome(cb) {
     h('header', { class: 'bar' }, h('h1', { class: 'wordmark', text: 'Lector' }), settingsBtn),
     h('main', { class: 'home-scroll' },
       h('div', { class: 'column' },
-        h('label', { class: 'visually-hidden', attrs: { for: 'paste' }, text: 'Paste text to read' }),
+        h('label', { class: 'visually-hidden', attrs: { for: 'paste' }, text: 'Paste text or a web link' }),
         field,
         h('div', { class: 'paste-actions' }, readBtn),
-        h('p', { class: 'hint', text: 'Or share a page from Chrome: Share, then Lector.' }),
+        docBtn,
+        picker,
+        h('p', { class: 'hint', text: 'Or share a page or a document from another app: Share, then Lector.' }),
         recent,
       ),
     ),
@@ -56,7 +73,7 @@ export function createHome(cb) {
     recent.replaceChildren();
     recent.append(h('h2', { class: 'label', attrs: { id: 'recent-label' }, text: 'Recent' }));
     if (!items.length) {
-      recent.append(h('div', { class: 'empty' }, h('p', { class: 'empty-title', text: 'Nothing here yet.' }), h('p', { class: 'empty-sub', text: 'Pages you share and text you paste will wait here.' })));
+      recent.append(h('div', { class: 'empty' }, h('p', { class: 'empty-title', text: 'Nothing here yet.' }), h('p', { class: 'empty-sub', text: 'Pages, documents and text will wait here.' })));
       return;
     }
     list.replaceChildren(...items.map(row));
@@ -77,7 +94,7 @@ export function createHome(cb) {
     return h('li', { class: 'recent-row' },
       h('button', { class: 'recent-open', attrs: { type: 'button' }, on: { click: () => cb.onOpen(it.id) } },
         h('span', { class: 'recent-title', text: title }),
-        h('span', { class: 'recent-meta', text: [it.kind === 'url' ? it.source : 'Pasted text', relativeDay(it.openedAt)].filter(Boolean).join(' · ') }),
+        h('span', { class: 'recent-meta', text: [it.kind === 'url' || it.kind === 'document' ? it.source : 'Pasted text', relativeDay(it.openedAt)].filter(Boolean).join(' · ') }),
         where ? h('span', { class: 'recent-where' }, progress, h('span', { text: where })) : null,
       ),
       h('button', { class: 'icon-btn recent-remove', attrs: { type: 'button', 'aria-label': `Remove ${title}` }, on: { click: () => cb.onRemove(it.id) } }, icon('x', 20)),

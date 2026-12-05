@@ -104,6 +104,12 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
 .reader-source { font-size: 13px; color: var(--ink-600); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: .02em; }
 .reader-title { font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+.reader-notice { display: flex; align-items: center; gap: 4px; padding: 2px 4px 2px 16px; background: var(--panel, #F6F7FA); color: var(--ink-900); border-bottom: 1px solid var(--border); }
+.reader-notice[hidden] { display: none; }
+.notice-text { flex: 1; margin: 0; padding: 8px 0; font-size: 15px; line-height: 1.4; }
+.notice-close { width: 44px; height: 44px; }
+.btn-doc { margin-top: 12px; width: 100%; }
+.btn-doc svg { margin-right: 10px; }
 .reading-area { position: relative; flex: 1; min-height: 0; }
 .reading-area::before { content: ''; position: absolute; z-index: 1; top: 0; left: 0; right: 0; height: 14px; pointer-events: none; background: linear-gradient(var(--read-bg), transparent); }
 .reading {

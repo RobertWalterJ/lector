@@ -41,6 +41,21 @@ await build({
   plugins: [nodeOnlyEmpty],
 });
 
+// The PDF reader runs in a Web Worker: PDF.js and its worker code are bundled into one file, with
+// no CDN, remote fonts or character maps.
+await build({
+  entryPoints: { 'pdf-worker': join(web, 'pdf-worker-entry.js') },
+  outdir: www,
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  target: 'chrome120',
+  legalComments: 'none',
+  logLevel: 'warning',
+  nodePaths: [join(mobile, 'node_modules'), join(root, 'node_modules')],
+  plugins: [nodeOnlyEmpty],
+});
+
 // Design tokens from the shared constants, so the app and the extension use the same colours.
 const vars = (o, indent = '  ') => Object.entries(o).map(([k, v]) => `${indent}--${k}: ${v};`).join('\n');
 writeFileSync(

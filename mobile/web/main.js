@@ -20,6 +20,7 @@ import general from '../../src/pronunciation/packs/general.json';
 import { NativeTtsEngine } from './lib/native-tts-engine.js';
 import { ArticleError, fetchArticle, hostOf } from './lib/article.js';
 import { interpretShared } from './lib/shared-input.js';
+import { openFileBytes, DocumentError, typeLabel } from './lib/documents.js';
 import { createHistory } from './lib/history.js';
 import { loadPrefs, updatePrefs } from './lib/prefs.js';
 import { createHome } from './ui/home.js';
@@ -28,6 +29,7 @@ import { closeTop, hasSheet } from './ui/sheet.js';
 import { openTextView, openVoiceAndLook } from './ui/voice-sheet.js';
 
 const ShareIn = registerPlugin('ShareIn');
+const FileIn = registerPlugin('FileIn'); // native only: a file shared from another app
 const native = Capacitor.isNativePlatform();
 const quiet = (fn) => {
   try {
@@ -90,6 +92,7 @@ const home = createHome({
     home.clearField();
     openShared({ text });
   },
+  onFile: (file) => openPickedFile(file),
   onOpen: (id) => openRecent(id),
   onRemove: async (id) => {
     await history.remove(id);
@@ -168,12 +171,12 @@ function toast(msg) {
 }
 
 // ---- reading ----------------------------------------------------------------------------------
-async function startReading({ id, kind, url = '', title, source, blocks, position = 0, autoplay = true, token = ++openToken }) {
+async function startReading({ id, kind, url = '', title, source, blocks, notes = null, position = 0, autoplay = true, token = ++openToken }) {
   const doc = buildDocument(blocks, { title, source });
   if (!doc.sentences.length) return showError('no-text', null, token);
   const startAt = position >= doc.sentences.length - 1 ? 0 : position;
   try {
-    id ??= await history.save({ kind, url, title, source, blocks, sentences: doc.sentences.length });
+    id ??= await history.save({ kind, url, title, source, blocks, notes, sentences: doc.sentences.length });
   } catch {
     id = null; // the page still reads if the recent list cannot be written
   }
@@ -183,6 +186,7 @@ async function startReading({ id, kind, url = '', title, source, blocks, positio
   surface.clear();
   reader.setHeader(source || 'Pasted text', title);
   reader.setStatus(null);
+  reader.setNotice(noticeFor(notes));
   controller.setDocument(doc, startAt);
   showView('reader');
   await surface.render(doc);
@@ -194,8 +198,8 @@ async function startReading({ id, kind, url = '', title, source, blocks, positio
 async function openRecent(id) {
   const item = await history.get(id).catch(() => null);
   if (!item) return refreshHome();
-  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'url' ? item.source : '', blocks: item.blocks, position: item.position ?? 0 });
-  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, sentences: item.sentences }).catch(() => {});
+  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: item.position ?? 0 });
+  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences }).catch(() => {});
 }
 
 const ERRORS = {
@@ -204,7 +208,16 @@ const ERRORS = {
   'not-html': ["That link isn't a web page Lector can read yet.", false],
   'too-big': ['That page is too big for Lector to read.', false],
   'no-text': ["Lector couldn't find any text on that page.", false],
+  // documents
+  scanned: ["This PDF is pictures of pages, not text. Lector can't read scans yet.", false],
+  drm: ["This book is copy-protected, so Lector can't open it. Books you can download as DRM-free EPUB or PDF from Google Play Books will work.", false],
+  unsupported: ["Lector can read PDF, EPUB, Word (.docx) and text files.", false],
+  'doc-too-big': ['That file is too big for Lector to read. The limit is 60 MB.', false],
+  'doc-empty': ["Lector couldn't find any text in that file.", false],
+  unreadable: ["Lector couldn't open that file. It may be damaged.", false],
+  password: ['This PDF is password-protected, so Lector can\'t open it.', false],
 };
+const DOC_ERROR_KEY = { 'too-big': 'doc-too-big', 'no-text': 'doc-empty' };
 function showError(code, detail, token) {
   if (token !== openToken) return;
   controller.stop();
@@ -234,10 +247,103 @@ async function openShared(input) {
     const a = await fetchArticle(r.url, CapacitorHttp);
     if (token !== openToken) return;
     retryFn = null;
+    if (a.kind === 'pdf-bytes') return openDocumentBytes({ bytes: a.bytes, name: a.name, mime: 'application/pdf', token });
     await startReading({ kind: 'url', url: r.url, title: a.title || r.title || site, source: a.source || site, blocks: a.blocks, token });
   } catch (e) {
     if (e instanceof ArticleError) showError(e.code, e.detail, token);
     else showError('unknown', null, token);
+  }
+}
+
+// ---- documents: PDF, EPUB, Word, text -----------------------------------------------------------
+function noticeFor(notes) {
+  if (!notes) return '';
+  const parts = [];
+  const s = notes.setAside;
+  if (s) {
+    const labels = [['references', 'reference', 'references'], ['footnotes', 'footnote', 'footnotes'], ['tables', 'table', 'tables'], ['figures', 'figure', 'figures'], ['captions', 'caption', 'captions'], ['other', 'other item', 'other items']];
+    const list = labels.filter(([k]) => s[k] > 0).map(([k, one, many]) => `${s[k]} ${s[k] === 1 ? one : many}`);
+    if (list.length) parts.push(`Set aside, not read: ${list.join(', ')}.`);
+  }
+  const scans = notes.scanPages ?? [];
+  if (scans.length) {
+    const shown = scans.length > 8 ? `${scans.slice(0, 8).join(', ')} and ${scans.length - 8} more` : scans.join(', ');
+    parts.push(`${scans.length === 1 ? 'Page' : 'Pages'} ${shown} ${scans.length === 1 ? 'is a scanned picture' : 'are scanned pictures'} and can't be read yet.`);
+  }
+  if (notes.truncated) parts.push('This document is very long, so only the first part is here.');
+  return parts.join(' ');
+}
+
+/** Reads a file's bytes with the document reader, with page progress, then starts reading it. */
+async function openDocumentBytes({ bytes, name, mime, token = ++openToken }) {
+  retryFn = null;
+  controller.stop();
+  surface.clear();
+  reader.setHeader('Opening', name);
+  reader.setStatus({ kind: 'loading', title: /\.pdf$/i.test(name) || /pdf/i.test(mime) ? 'Opening the PDF…' : 'Opening the document…' });
+  reader.setNotice('');
+  showView('reader');
+  let last = 0;
+  try {
+    const d = await openFileBytes(bytes, {
+      name,
+      mime,
+      onProgress: (page, total) => {
+        const now = Date.now();
+        if (token !== openToken || (page < total && now - last < 400)) return;
+        last = now;
+        reader.setLoadingTitle(`Reading page ${page} of ${total}…`);
+      },
+    });
+    if (token !== openToken) return;
+    const label = d.pages ? `${typeLabel(d.kind)} · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}` : typeLabel(d.kind);
+    const notes = { setAside: d.setAside, scanPages: d.scanPages, truncated: d.truncated };
+    const hasNotes = (d.setAside && Object.values(d.setAside).some((n) => n > 0)) || d.scanPages?.length || d.truncated;
+    await startReading({ kind: 'document', title: d.title, source: label, blocks: d.blocks, notes: hasNotes ? notes : null, token });
+  } catch (e) {
+    if (e instanceof DocumentError) showError(DOC_ERROR_KEY[e.code] ?? e.code, e.detail, token);
+    else showError('unreadable', null, token);
+  }
+}
+
+async function openPickedFile(file) {
+  const token = ++openToken;
+  if (file.size > 60 * 1024 * 1024) return showError('doc-too-big', null, token);
+  let bytes;
+  try {
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } catch {
+    return showError('unreadable', null, token);
+  }
+  return openDocumentBytes({ bytes, name: file.name || 'document', mime: file.type || '', token });
+}
+
+// A file shared from another app: the native plugin keeps a copy in the app's cache. It is read
+// once, then deleted in a finally block, so nothing lingers on the phone.
+let lastFile = { key: '', at: 0 };
+async function handleFile(f) {
+  if (!f?.path) return;
+  const key = `${f.path}|${f.size ?? ''}`;
+  if (key === lastFile.key && Date.now() - lastFile.at < 5000) return;
+  lastFile = { key, at: Date.now() };
+  const token = ++openToken;
+  let bytes = null;
+  try {
+    if (f.size && f.size > 60 * 1024 * 1024) showError('doc-too-big', null, token);
+    else bytes = new Uint8Array(await (await fetch(Capacitor.convertFileSrc(f.path))).arrayBuffer());
+  } catch {
+    showError('unreadable', null, token);
+  } finally {
+    quiet(() => FileIn.release({ path: f.path }));
+  }
+  if (bytes) await openDocumentBytes({ bytes, name: f.name || 'document', mime: f.mime || '', token });
+}
+async function takeFile() {
+  if (!native) return;
+  try {
+    await handleFile(await FileIn.take());
+  } catch {
+    /* no file was shared */
   }
 }
 
@@ -368,10 +474,12 @@ async function takeShared() {
   } catch {
     /* nothing was shared */
   }
+  takeFile();
 }
 
 if (native) {
   quiet(() => ShareIn.addListener('shared', takeShared));
+  quiet(() => FileIn.addListener('file', (f) => handleFile(f)));
   quiet(() => App.addListener('resume', takeShared));
   quiet(() => App.addListener('backButton', () => {
     if (hasSheet()) return void closeTop();
@@ -400,5 +508,6 @@ if (!native) {
     fakeVoices: (list) => { engine.voices = async () => list; },
     setPrefs: (p) => { prefs = updatePrefs(p); applyAllPrefs(); },
     shared: openShared,
+    openFile: (bytes, name, mime = '') => openDocumentBytes({ bytes, name, mime }),
   };
 }

@@ -12,6 +12,16 @@ Bundled in this release:
     Used to find the main article of a web page.
     https://github.com/mozilla/readability
 
+  pdfjs-dist 6.3.289 (Android app only; the PDF reader)
+    Licence: Apache License 2.0. Copyright (c) Mozilla and contributors.
+    Reads the text and positions out of PDF files, on the phone.
+    https://github.com/mozilla/pdf.js
+
+  fflate 0.8.3 (Android app only)
+    Licence: MIT. Copyright (c) 2023 Arjun Barrett.
+    Unzips EPUB and Word files, on the phone.
+    https://github.com/101arrowz/fflate
+
   ONNX Runtime Web 1.22.0-dev.20250409; the WebAssembly runtime files shipped
   in ort/
     Licence: MIT. Copyright (c) Microsoft Corporation.
