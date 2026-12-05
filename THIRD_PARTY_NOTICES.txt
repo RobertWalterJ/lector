@@ -22,6 +22,17 @@ Bundled in this release:
     Unzips EPUB and Word files, on the phone.
     https://github.com/101arrowz/fflate
 
+  @capacitor/clipboard 9.0.2 (Android app only)
+    Licence: MIT. Copyright (c) Ionic. Reads the copied text when the user
+    asks for "Read what I copied".
+    https://github.com/ionic-team/capacitor-plugins
+
+  Google Play services Auth 21.4.0 (Android app only; proprietary, distributed
+  through Google's Maven repository under the Android Software Development Kit
+  licence terms). Signs in to Google Play Books after the user taps "Connect
+  Google Play Books". Not used until then.
+    https://developers.google.com/android/guides/setup
+
   ONNX Runtime Web 1.22.0-dev.20250409; the WebAssembly runtime files shipped
   in ort/
     Licence: MIT. Copyright (c) Microsoft Corporation.

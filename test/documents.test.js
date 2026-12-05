@@ -349,6 +349,15 @@ describe('EPUB', () => {
   it('refuses a copy-protected book', async () => {
     await rejects(open(epub({ encryption: enc('http://www.w3.org/2001/04/xmlenc#aes128-cbc') }), { name: 'book.epub' }), 'drm');
   });
+  it('reads a DRM-free book that happens to carry a rights file', async () => {
+    const r = await open(epub({ extra: { 'META-INF/rights.xml': strToU8('<rights/>') } }), { name: 'book.epub' });
+    expect(r.blocks.length).toBe(5);
+  });
+  it('calls a rights-managed book with unreadable chapters protected, not broken', async () => {
+    const garbled = new Uint8Array(400).map((_, i) => (i * 37 + 11) % 256);
+    const extra = { 'META-INF/license.lcpl': strToU8('{}'), 'OEBPS/text/one.xhtml': garbled, 'OEBPS/text/two.xhtml': garbled };
+    await rejects(open(epub({ extra }), { name: 'book.epub' }), 'drm');
+  });
   it('does not mistake font obfuscation for copy protection', async () => {
     const r = await open(epub({ encryption: enc('http://www.idpf.org/2008/embedding') }), { name: 'book.epub' });
     expect(r.blocks.length).toBe(5);

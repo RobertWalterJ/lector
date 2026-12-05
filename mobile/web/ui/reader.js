@@ -5,20 +5,24 @@ import { h } from '../../../src/shared/dom.js';
 import { applyReadingStyle } from '../../../src/reader/reading-surface.js';
 import { icon } from './icons.js';
 import { haptic } from './controls.js';
+import { createScrubber } from './scrubber.js';
+import { wordSpacingFor } from '../lib/prefs.js';
 
 /**
- * @param {{onBack: () => void, onSettings: () => void, onPlay: () => void, onPrev: () => void, onNext: () => void,
- *          onSpeed: () => void, onReturn: () => void, onRetry: () => void}} cb
+ * @param {{onBack: () => void, onQuick: () => void, onMore: () => void, onPlay: () => void, onPrev: () => void, onNext: () => void,
+ *          onSpeed: () => void, onSleep: () => void, onReturn: () => void, onRetry: () => void,
+ *          onSeek: (i: number) => void, previewFor: (i: number) => string}} cb
  */
 export function createReader(cb) {
   const source = h('div', { class: 'reader-source' });
   const title = h('div', { class: 'reader-title' });
-  const backBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Back to Home' }, on: { click: () => cb.onBack() } }, icon('back', 24));
-  const aaBtn = h('button', { class: 'icon-btn aa-btn', attrs: { type: 'button', 'aria-label': 'Voice and look' }, on: { click: () => cb.onSettings() } }, h('span', { attrs: { 'aria-hidden': 'true' }, text: 'Aa' }));
+  const backBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Back to library' }, on: { click: () => cb.onBack() } }, icon('back', 24));
+  const aaBtn = h('button', { class: 'icon-btn aa-btn', attrs: { type: 'button', 'aria-label': 'Speed, text size and page colour' }, on: { click: () => cb.onQuick() } }, h('span', { attrs: { 'aria-hidden': 'true' }, text: 'Aa' }));
+  const moreBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'More options', 'aria-haspopup': 'dialog' }, on: { click: () => cb.onMore() } }, icon('more', 24));
 
   const reading = h('div', { class: 'reading', attrs: { tabindex: '-1', role: 'document', 'aria-label': 'Article text' } });
   const state = h('div', { class: 'reader-state', attrs: { hidden: true } });
-  const returnPill = h('button', { class: 'pill-return', attrs: { type: 'button', hidden: true }, on: { click: () => cb.onReturn() } }, icon('down', 18), h('span', { text: 'Back to reading' }));
+  const returnPill = h('button', { class: 'pill-return', attrs: { type: 'button', hidden: true }, on: { click: () => cb.onReturn() } }, icon('down', 18), h('span', { text: 'Back to where I was' }));
   const area = h('div', { class: 'reading-area' }, reading, state, returnPill);
   // One quiet line above the text, e.g. what was set aside from a PDF. Dismissible.
   const noticeText = h('p', { class: 'notice-text' });
@@ -32,12 +36,16 @@ export function createReader(cb) {
   const nextBtn = h('button', { class: 'icon-btn transport-skip', attrs: { type: 'button', 'aria-label': 'Next sentence' }, on: { click: () => cb.onNext() } }, icon('next', 26));
   const playBtn = h('button', { class: 'play-btn', attrs: { type: 'button', 'aria-label': 'Play' }, on: { click: () => { haptic(6); cb.onPlay(); } } });
   const speedBtn = h('button', { class: 'chip speed-chip', attrs: { type: 'button' }, on: { click: () => { haptic(4); cb.onSpeed(); } } });
+  const sleepLabel = h('span', { class: 'sleep-label' });
+  const sleepBtn = h('button', { class: 'chip sleep-chip', attrs: { type: 'button', 'aria-label': 'Sleep timer, off' }, on: { click: () => { haptic(4); cb.onSleep(); } } }, icon('moon', 18), sleepLabel);
+  const scrubber = createScrubber({ onSeek: (i) => cb.onSeek(i), previewFor: (i) => cb.previewFor(i) });
   const live = h('div', { class: 'visually-hidden', attrs: { 'aria-live': 'polite', role: 'status' } });
 
   const transport = h('footer', { class: 'transport' },
+    scrubber.el,
     info,
     h('div', { class: 'transport-row' },
-      h('div', { class: 'transport-side' }),
+      h('div', { class: 'transport-side' }, sleepBtn),
       h('div', { class: 'transport-main' }, prevBtn, playBtn, nextBtn),
       h('div', { class: 'transport-side transport-right' }, speedBtn),
     ),
@@ -45,7 +53,7 @@ export function createReader(cb) {
   );
 
   const el = h('section', { class: 'screen screen-reader', attrs: { 'aria-label': 'Reader', hidden: true } },
-    h('header', { class: 'bar reader-bar' }, backBtn, h('div', { class: 'reader-heading' }, source, title), aaBtn),
+    h('header', { class: 'bar reader-bar' }, backBtn, h('div', { class: 'reader-heading' }, source, title), aaBtn, moreBtn),
     notice,
     area,
     transport,
@@ -66,6 +74,19 @@ export function createReader(cb) {
     focusBack: () => backBtn.focus(),
     applyPrefs(prefs) {
       applyReadingStyle(el, prefs);
+      // Letter spacing is the phone's own setting, in em (the shared multiplier was too wide).
+      const ls = typeof prefs.letterSpacing === 'number' ? prefs.letterSpacing : 0.02;
+      el.style.setProperty('--read-ls', `${ls}em`);
+      el.style.setProperty('--read-ws', `${wordSpacingFor(ls)}em`);
+    },
+    setFocus(on) {
+      el.classList.toggle('is-focus', on);
+    },
+    get focus() { return el.classList.contains('is-focus'); },
+    setSleep(label) {
+      sleepBtn.classList.toggle('is-on', Boolean(label));
+      sleepLabel.textContent = label || '';
+      sleepBtn.setAttribute('aria-label', label ? `Sleep timer, ${label}` : 'Sleep timer, off');
     },
     setHeader(src, ttl) {
       source.textContent = src || '';
@@ -87,7 +108,7 @@ export function createReader(cb) {
       state.hidden = !status;
       area.classList.toggle('has-state', Boolean(status));
       transport.classList.toggle('is-disabled', Boolean(status));
-      for (const b of [prevBtn, nextBtn, playBtn, speedBtn]) b.disabled = Boolean(status);
+      for (const b of [prevBtn, nextBtn, playBtn, speedBtn, sleepBtn, moreBtn]) b.disabled = Boolean(status);
       if (status) info.textContent = '';
       if (!status) return;
       if (status.kind === 'loading') {
@@ -120,7 +141,9 @@ export function createReader(cb) {
         return;
       }
       const left = minutesLeft <= 0 ? 'Less than a minute left' : `${minutesLeft} min left`;
-      info.textContent = total ? `Sentence ${index + 1} of ${total} · ${left}` : '';
+      scrubber.set(index, total);
+      const where = cb.previewFor(index) || `Sentence ${index + 1} of ${total}`;
+      info.textContent = total ? `${where} \u00b7 ${left}` : '';
     },
     setSpeed(v) {
       speedBtn.textContent = `${v.toFixed(1)}×`;

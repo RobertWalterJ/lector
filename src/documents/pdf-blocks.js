@@ -37,7 +37,7 @@ export function pdfToBlocks(out, { fileName = '' } = {}) {
       if (!text) return;
       if (b.kind === 'heading') {
         firstHeading ||= text;
-        blocks.push({ id: blocks.length, type: 'heading', text, level: Math.min(6, Math.max(1, b.level || 2)) });
+        blocks.push({ id: blocks.length, type: 'heading', text, level: Math.min(6, Math.max(1, b.level || 2)), ...(b.page ? { page: b.page } : {}) });
       } else {
         blocks.push({ id: blocks.length, type: 'paragraph', text });
       }

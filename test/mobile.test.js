@@ -7,8 +7,8 @@ import { interpretShared, firstWords } from '../mobile/web/lib/shared-input.js';
 import { articleFromHtml, fetchArticle, pdfNameOf, ArticleError } from '../mobile/web/lib/article.js';
 import { runPdfWorker } from '../mobile/web/lib/documents.js';
 import { NativeTtsEngine } from '../mobile/web/lib/native-tts-engine.js';
-import { prune, itemKey, normaliseUrl, createHistory, HISTORY } from '../mobile/web/lib/history.js';
-import { loadPrefs, savePrefs, updatePrefs, PREFS_KEY } from '../mobile/web/lib/prefs.js';
+import { prune, itemKey, normaliseUrl, createHistory, HISTORY, progressOf, filterItems, sortItems, searchItems } from '../mobile/web/lib/history.js';
+import { loadPrefs, savePrefs, updatePrefs, PREFS_KEY, effectivePrefs, wordSpacingFor } from '../mobile/web/lib/prefs.js';
 import { CANCELED } from '../src/engines/speech-engine.js';
 
 const DAY = 86_400_000;
@@ -291,5 +291,51 @@ describe('settings on the phone', () => {
     expect(PREFS_KEY.startsWith('lector-')).toBe(true);
     store.set(PREFS_KEY, '{broken');
     expect(loadPrefs(s).background).toBe('white');
+  });
+});
+
+describe('library helpers', () => {
+  const items = [
+    { id: 'a', kind: 'document', title: 'Zoning report', source: 'PDF', openedAt: 3, sentences: 11, position: 5 },
+    { id: 'b', kind: 'url', title: 'apple news', source: 'cbc.ca', openedAt: 5, sentences: 1, position: 0 },
+    { id: 'c', kind: 'text', title: 'Notes', source: '', openedAt: 1, sentences: 0 },
+  ];
+  it('works out progress, filters, sorts and searches', () => {
+    expect(progressOf(items[0])).toBe(0.5);
+    expect(progressOf(items[1])).toBe(0);
+    expect(filterItems(items, 'url').map((i) => i.id)).toEqual(['b']);
+    expect(sortItems(items, 'recent').map((i) => i.id)).toEqual(['b', 'a', 'c']);
+    expect(sortItems(items, 'title').map((i) => i.id)).toEqual(['b', 'c', 'a']);
+    expect(searchItems(items, 'cbc APPLE').map((i) => i.id)).toEqual(['b']);
+  });
+  it('keeps everything when the age limit is off, and puts a removed item back', async () => {
+    expect(prune([{ id: 'old', openedAt: 0 }], Date.now(), Infinity).keep).toHaveLength(1);
+    const h = createHistory();
+    await h.clear();
+    const blocks = [{ id: 0, type: 'paragraph', text: 'Back again.' }];
+    const id = await h.save({ kind: 'document', title: 'B', blocks, cover: 'https://x.ca/c.jpg', origin: 'play-books', sentences: 1 });
+    const item = await h.get(id);
+    await h.remove(id);
+    expect(await h.get(id)).toBeNull();
+    await h.restore(item);
+    expect((await h.list())[0]).toMatchObject({ id, cover: 'https://x.ca/c.jpg', origin: 'play-books', progress: 0 });
+    await h.clear();
+  });
+});
+
+describe('phone-only settings', () => {
+  it('letter spacing starts at 0.02 em, is clamped, and word spacing follows it', () => {
+    const store = new Map();
+    const s = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
+    expect(loadPrefs(s).letterSpacing).toBe(0.02);
+    expect(updatePrefs({ letterSpacing: 0.5, followDark: true }, s)).toMatchObject({ letterSpacing: 0.12, followDark: true, academicPdf: true });
+    expect(updatePrefs({ letterSpacing: -1 }, s).letterSpacing).toBe(0);
+    expect(wordSpacingFor(0.02)).toBeGreaterThan(0.05);
+  });
+  it('uses Night only when following a dark phone', () => {
+    const p = { background: 'white', followDark: true };
+    expect(effectivePrefs(p, true).background).toBe('night');
+    expect(effectivePrefs(p, false).background).toBe('white');
+    expect(effectivePrefs({ ...p, followDark: false }, true).background).toBe('white');
   });
 });

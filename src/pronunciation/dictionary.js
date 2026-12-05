@@ -17,8 +17,11 @@ const looseApostrophes = (s) => s.replace(/['’]/g, "['’]");
  *   { from, to }                           literal, whole words, case-insensitive
  *   { from, to, caseSensitive: true }      literal, exact case (acronyms such as "CA" or "OP")
  *   { from, to, next: 'digit'|'capital' }  literal, only when a number / capital word follows
- *   { pattern, to, caseSensitive? }        regular expression with NAMED groups only;
- *                                          "to" can use {name} to insert what a group matched
+ *   { pattern, to, caseSensitive?, loose? } regular expression with NAMED groups only;
+ *                                          "to" can use {name} to insert what a group matched.
+ *                                          "loose" drops the whole-word edge check, for patterns that
+ *                                          start or end in punctuation such as "[12]" or "(Smith, 2020)".
+ * An empty "to" removes the text; the spaces around it are tidied so none is left doubled.
  * @typedef {{from?: string, pattern?: string, to: string, next?: 'digit'|'capital', caseSensitive?: boolean}} Entry
  * @param {Entry[][]} layers  lowest priority first; later layers win
  */
@@ -55,7 +58,8 @@ export function compileRules(layers) {
       body = looseApostrophes(escapeRegex(r.from.trim())).replace(/\s+/g, '\\s+') + (r.next ? NEXT_LOOKAHEAD[r.next] ?? '' : '');
     }
     if (r.caseSensitive) body = `(?-i:${body})`;
-    const part = `(?<${flag}>${body})`;
+    const core = `(?<${flag}>${body})`;
+    const part = r.loose ? core : `(?<![${WORD}])${core}(?![${WORD}])`;
     try {
       new RegExp(part, 'iu'); // a bad rule is skipped, never fatal
     } catch {
@@ -65,7 +69,7 @@ export function compileRules(layers) {
     parts.push(part);
   });
   if (!parts.length) return { regex: null, lookup };
-  const regex = new RegExp(`(?<![${WORD}])(?:${parts.join('|')})(?![${WORD}])`, 'giu');
+  const regex = new RegExp(parts.join('|'), 'giu');
   return { regex, lookup };
 }
 
@@ -81,11 +85,28 @@ export function applyPronunciations(text, compiled) {
   for (const m of text.matchAll(compiled.regex)) {
     const flag = Object.keys(m.groups).find((k) => m.groups[k] !== undefined);
     const rule = compiled.lookup.get(flag);
+    if (m.index < last) continue; // swallowed by the whitespace tidy of a removal
     out += text.slice(last, m.index);
+    let oStart = m.index;
+    let oEnd = m.index + m[0].length;
+    const spoken = typeof rule.pattern === 'string' ? rule.to.replace(/\{(\w+)\}/g, (_, n) => m.groups[`${flag}_${n}`] ?? '') : rule.to;
+    if (spoken === '') {
+      // A removal must not leave "a  b", " ." or a stray leading space behind.
+      const floor = spans.length ? spans[spans.length - 1].nEnd : 0;
+      const next = text[oEnd];
+      const before = out.length > floor && /\s$/.test(out);
+      if (before && (next === undefined || /[\s.,;:!?)\]]/.test(next))) {
+        const kept = out.slice(0, floor) + out.slice(floor).replace(/\s+$/, '');
+        oStart -= out.length - kept.length;
+        out = kept;
+      } else if (out.length === 0 && next !== undefined && /\s/.test(next)) {
+        while (oEnd < text.length && /\s/.test(text[oEnd])) oEnd++;
+      }
+    }
     const nStart = out.length;
-    out += typeof rule.pattern === 'string' ? rule.to.replace(/\{(\w+)\}/g, (_, n) => m.groups[`${flag}_${n}`] ?? '') : rule.to;
-    spans.push({ oStart: m.index, oEnd: m.index + m[0].length, nStart, nEnd: out.length });
-    last = m.index + m[0].length;
+    out += spoken;
+    spans.push({ oStart, oEnd, nStart, nEnd: out.length });
+    last = oEnd;
   }
   out += text.slice(last);
   return { text: out, spans };

@@ -308,7 +308,7 @@ export class PlaybackController {
   #prepare(i) {
     const s = this.#doc.sentences[i];
     const { text: spoken, spans } = applyPronunciations(s.text, this.#rules);
-    return { s, spans, chunks: splitToLimit(spoken, this.#engine.maxInputUnits, this.#engine.countUnits) };
+    return { s, spans, chunks: spoken.trim() ? splitToLimit(spoken, this.#engine.maxInputUnits, this.#engine.countUnits) : [] };
   }
 
   /** Audio clips for sentence i (pcm engines). Reuses work already started. */

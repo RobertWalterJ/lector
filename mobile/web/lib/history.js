@@ -8,12 +8,12 @@ export const HISTORY = Object.freeze({ MAX_ITEMS: 30, MAX_AGE_DAYS: 30, DB: 'lec
 const DAY_MS = 86_400_000;
 
 /**
- * Keeps the newest items, drops anything not opened for MAX_AGE_DAYS.
+ * Keeps the newest items, drops anything not opened for MAX_AGE_DAYS (or `maxAgeDays`; Infinity keeps all).
  * @param {{id: string, openedAt: number}[]} items
  * @returns {{keep: object[], drop: string[]}}
  */
-export function prune(items, now = Date.now()) {
-  const cutoff = now - HISTORY.MAX_AGE_DAYS * DAY_MS;
+export function prune(items, now = Date.now(), maxAgeDays = HISTORY.MAX_AGE_DAYS) {
+  const cutoff = now - maxAgeDays * DAY_MS;
   const sorted = [...items].sort((a, b) => b.openedAt - a.openedAt);
   const keep = [];
   const drop = [];
@@ -54,9 +54,44 @@ export function hashText(s) {
   return `${h.toString(16)}-${s.length}`;
 }
 
+/** How far through an item is, 0 to 1. Not started is 0; the last sentence is 1. */
+export function progressOf(item) {
+  const total = Number(item?.sentences) || 0;
+  if (total < 2) return 0;
+  return Math.min(1, Math.max(0, (Number(item.position) || 0) / (total - 1)));
+}
+
+export const FILTERS = Object.freeze(['all', 'document', 'url', 'text']);
+
+/** Library tabs that map to stored items: all, document, url (web), text. */
+export function filterItems(items, filter = 'all') {
+  return filter === 'all' ? [...items] : items.filter((i) => i.kind === filter);
+}
+
+/** 'recent' = last opened first; 'title' = A to Z, ignoring case and accents. */
+export function sortItems(items, sort = 'recent') {
+  const list = [...items];
+  if (sort === 'title') {
+    const c = new Intl.Collator('en-CA', { sensitivity: 'base', numeric: true });
+    return list.sort((a, b) => c.compare(a.title || '', b.title || ''));
+  }
+  return list.sort((a, b) => b.openedAt - a.openedAt);
+}
+
+/** Items whose title or source contains every word typed. */
+export function searchItems(items, query) {
+  const words = String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [...items];
+  return items.filter((i) => {
+    const hay = `${i.title ?? ''} ${i.source ?? ''}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
 /** IndexedDB-backed list. `idb` is injectable for tests. */
 export function createHistory(idb = globalThis.indexedDB) {
   let dbp = null;
+  let maxAgeDays = HISTORY.MAX_AGE_DAYS;
   const db = () =>
     (dbp ??= new Promise((resolve, reject) => {
       const req = idb.open(HISTORY.DB, 1);
@@ -70,7 +105,7 @@ export function createHistory(idb = globalThis.indexedDB) {
       const t = d.transaction(HISTORY.STORE, mode);
       const store = t.objectStore(HISTORY.STORE);
       const out = fn(store);
-      t.oncomplete = () => resolve(out?.result ?? out);
+      t.oncomplete = () => resolve(out && typeof out === 'object' && 'result' in out ? out.result : out);
       t.onerror = () => reject(t.error);
       t.onabort = () => reject(t.error);
     });
@@ -82,20 +117,24 @@ export function createHistory(idb = globalThis.indexedDB) {
   }
 
   return {
+    /** Days an item is kept after it was last opened. Infinity keeps items until they are removed. */
+    setMaxAge(days) {
+      maxAgeDays = days > 0 ? days : HISTORY.MAX_AGE_DAYS;
+    },
     /** Recent items, newest first, without their text. Prunes as a side effect. */
     async list(now = Date.now()) {
-      const { keep, drop } = prune(await all(), now);
+      const { keep, drop } = prune(await all(), now, maxAgeDays);
       if (drop.length) await tx('readwrite', (s) => drop.forEach((id) => s.delete(id)));
-      return keep.map(({ blocks, ...meta }) => meta);
+      return keep.map(({ blocks, ...meta }) => ({ ...meta, progress: progressOf(meta) }));
     },
     async get(id) {
       return (await tx('readonly', (s) => s.get(id))) ?? null;
     },
     /** Adds or refreshes an item. Returns its id. */
-    async save({ kind, url = '', title, source = '', blocks, position = 0, sentences = 0, notes = null }, now = Date.now()) {
+    async save({ kind, url = '', title, source = '', blocks, position = 0, sentences = 0, notes = null, cover = '', origin = '' }, now = Date.now()) {
       const id = itemKey({ kind, url, blocks });
       const old = await this.get(id);
-      const item = { id, kind, url, title, source, blocks, position: old?.position ?? position, sentences, ...(notes ? { notes } : {}), addedAt: old?.addedAt ?? now, openedAt: now };
+      const item = { id, kind, url, title, source, blocks, position: old?.position ?? position, sentences, ...(notes ? { notes } : {}), ...((cover || old?.cover) ? { cover: cover || old.cover } : {}), ...((origin || old?.origin) ? { origin: origin || old.origin } : {}), addedAt: old?.addedAt ?? now, openedAt: now };
       await tx('readwrite', (s) => s.put(item));
       await this.list(now);
       return id;
@@ -106,6 +145,17 @@ export function createHistory(idb = globalThis.indexedDB) {
       if (!item) return;
       item.position = position;
       if (sentences) item.sentences = sentences;
+      await tx('readwrite', (s) => s.put(item));
+    },
+    /** Changes a few fields of an item (for example whether academic mode is on). */
+    async patch(id, fields) {
+      const item = await this.get(id);
+      if (!item) return;
+      await tx('readwrite', (s) => s.put({ ...item, ...fields }));
+    },
+    /** Puts a removed item back exactly as it was (the Undo after a removal). */
+    async restore(item) {
+      if (!item?.id) return;
       await tx('readwrite', (s) => s.put(item));
     },
     async remove(id) {

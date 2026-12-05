@@ -23,6 +23,8 @@ export async function readPdf(bytes, { getDocument, OPS }, onProgress) {
   } catch (err) {
     if (/password/i.test(`${err?.name ?? ''} ${err?.message ?? ''}`)) throw new DocumentError('password');
     if (err instanceof DocumentError) throw err;
+    // Rights-managed PDFs (Adobe ADEPT and similar) use a security handler PDF.js cannot open.
+    if (/encrypt|security handler|EBX|ADEPT/i.test(`${err?.name ?? ''} ${err?.message ?? ''}`)) throw new DocumentError('drm');
     throw new DocumentError('unreadable', err?.message);
   } finally {
     try {

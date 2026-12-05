@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Settings: a full screen reached from the Library. Every change applies live and is saved by main.js.
+import { h } from '../../../src/shared/dom.js';
+import { PACING, READER, SPEED } from '../../../src/constants.js';
+import { applyReadingStyle } from '../../../src/reader/reading-surface.js';
+import { LETTER_SPACING, wordSpacingFor } from '../lib/prefs.js';
+import { detent, segmented, switchControl } from './controls.js';
+import { icon } from './icons.js';
+import { PAGE_OPTIONS, section } from './quick-sheet.js';
+import { openSheet } from './sheet.js';
+
+let names = null;
+function languageName(lang) {
+  const code = String(lang || '').replace('_', '-');
+  if (!code) return 'Unknown language';
+  try {
+    names ??= new Intl.DisplayNames(['en-CA'], { type: 'language', languageDisplay: 'standard' });
+    return names.of(code) || code;
+  } catch {
+    return code;
+  }
+}
+// Android names such as "en-us-x-tpf-local" are codes, not names. Say the language instead.
+const looksLikeCode = (name) => /^[a-z]{2,3}([-_][A-Za-z0-9]+)+$/.test(String(name ?? '').trim());
+
+/** Rows to show: {uri, label, detail}. */
+export function describeVoices(voices) {
+  const counts = new Map();
+  return voices.map((v) => {
+    const lang = languageName(v.lang);
+    if (looksLikeCode(v.name)) {
+      const n = (counts.get(v.lang) ?? 0) + 1;
+      counts.set(v.lang, n);
+      return { uri: v.uri, lang: v.lang, label: lang, detail: `Voice ${n}` };
+    }
+    return { uri: v.uri, lang: v.lang, label: v.name, detail: lang };
+  });
+}
+
+/** A plain text view, used for the licences. */
+export function openTextView(title, loader) {
+  openSheet({
+    title,
+    build(body) {
+      const pre = h('pre', { class: 'textview', text: 'Loading…' });
+      body.append(pre);
+      Promise.resolve(loader()).then((t) => { pre.textContent = t; }).catch(() => { pre.textContent = 'Could not load this text.'; });
+    },
+  });
+}
+
+const PAUSES = [
+  { value: 0, label: 'None' },
+  { value: 150, label: 'Short' },
+  { value: PACING.PARAGRAPH_PAUSE_MS, label: 'Normal' },
+  { value: 700, label: 'Long' },
+];
+
+/**
+ * @param {object} cb  getPrefs, onPrefs(patch)->prefs, getSpeed, onSpeed, engine, voiceURI, onVoice, onPreview, onBack,
+ *   onClearRecent, onBackup, onRestore(file), booksConnected, onConnectBooks, onDisconnectBooks, onLicences, version
+ */
+export function createSettings(cb) {
+  const backBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Back to library' }, on: { click: () => cb.onBack() } }, icon('back', 24));
+  const scroll = h('main', { class: 'settings-scroll' });
+  const el = h('section', { class: 'screen screen-settings', attrs: { 'aria-label': 'Settings', hidden: true } },
+    h('header', { class: 'bar' }, backBtn, h('h1', { class: 'bar-title', text: 'Settings' }), h('span', { class: 'bar-spacer' })),
+    scroll);
+  const status = h('p', { class: 'fine settings-status', attrs: { role: 'status', 'aria-live': 'polite' } });
+  let booksRow = null;
+
+  function build() {
+    let prefs = cb.getPrefs();
+    const apply = (patch) => { prefs = { ...prefs, ...cb.onPrefs(patch) }; paintPreview(); };
+
+    // Voice
+    const voiceBox = h('div', { class: 'voice-list', attrs: { role: 'radiogroup', 'aria-label': 'Voice' } }, h('p', { class: 'muted pad', text: 'Looking for voices…' }));
+    let all = [];
+    let showAll = false;
+    let selected = cb.voiceURI();
+    const phoneBase = String(navigator.language || 'en').toLowerCase().split('-')[0];
+    const paintVoices = () => {
+      voiceBox.replaceChildren();
+      if (!all.length) {
+        voiceBox.removeAttribute('role');
+        voiceBox.append(h('p', { class: 'muted pad', text: 'No offline voices found. Install one in Android Settings, then come back.' }));
+        return;
+      }
+      voiceBox.setAttribute('role', 'radiogroup');
+      const rows = describeVoices(all);
+      const local = rows.filter((r) => r.lang.toLowerCase().replace('_', '-').startsWith(phoneBase) || r.uri === selected);
+      const shown = showAll || !local.length ? rows : local;
+      for (const r of shown) {
+        const on = r.uri === selected;
+        voiceBox.append(h('button', {
+          class: 'voice-row',
+          attrs: { type: 'button', role: 'radio', 'aria-checked': String(on) },
+          on: { click: () => { selected = r.uri; cb.onVoice(r.uri); cb.onPreview(r.uri); paintVoices(); } },
+        },
+        h('span', { class: 'voice-name' }, h('span', { class: 'voice-label', text: r.label }), h('span', { class: 'voice-detail', text: r.detail })),
+        on ? h('span', { class: 'voice-check' }, icon('check', 22)) : null));
+      }
+      if (!showAll && rows.length > shown.length) {
+        voiceBox.append(h('button', { class: 'btn-text voice-more', attrs: { type: 'button' }, text: 'Show voices in other languages', on: { click: () => { showAll = true; paintVoices(); } } }));
+      }
+    };
+    Promise.resolve(cb.engine.voices()).then((v) => { all = v; selected = cb.voiceURI(); paintVoices(); }).catch(() => { all = []; paintVoices(); });
+    const previewBtn = h('button', { class: 'btn btn-secondary btn-block', attrs: { type: 'button' }, on: { click: () => cb.onPreview(selected) } }, icon('speaker', 20), h('span', { text: 'Hear this voice' }));
+
+    // Reading
+    const speed = segmented({ label: 'Speed', options: SPEED.PRESETS.map((v) => ({ value: v, label: `${v.toFixed(1)}×`, aria: `${v.toFixed(1)} times` })), value: cb.getSpeed(), onChange: (v) => cb.onSpeed(v) });
+    const pause = segmented({ label: 'Pause between paragraphs', options: PAUSES, value: PAUSES.reduce((b, p) => (Math.abs(p.value - prefs.paragraphPauseMs) < Math.abs(b.value - prefs.paragraphPauseMs) ? p : b)).value, onChange: (v) => apply({ paragraphPauseMs: v }) });
+
+    // Page
+    const preview = h('div', { class: 'preview', attrs: { 'aria-label': 'Preview of the reading style' } },
+      h('p', { class: 'preview-text' }, h('span', { class: 'lamp' }, 'A calm voice reads one ', h('span', { class: 'preview-word', text: 'sentence' }), ' at a time,'), ' and the band follows along.'));
+    function paintPreview() {
+      applyReadingStyle(preview, prefs);
+      preview.style.setProperty('--read-ls', `${prefs.letterSpacing}em`);
+      preview.style.setProperty('--read-ws', `${wordSpacingFor(prefs.letterSpacing)}em`);
+      preview.classList.toggle('no-word', !prefs.wordHighlight);
+    }
+    paintPreview();
+    const page = segmented({ label: 'Page colour', options: PAGE_OPTIONS, value: prefs.background, onChange: (v) => apply({ background: v }) });
+    const sr = READER.RANGES.size;
+    const sizeVal = h('span', { class: 'scale-value', text: `${prefs.size} px` });
+    const size = detent({ label: 'Text size', min: sr.min, max: sr.max, step: 2, value: prefs.size, format: (v) => `${v} px`, onChange: (v) => { sizeVal.textContent = `${v} px`; apply({ size: v }); } });
+    const lhVal = h('span', { class: 'scale-value', text: prefs.lineHeight.toFixed(1) });
+    const lh = detent({ label: 'Line spacing', min: 1.3, max: 2.0, step: 0.1, value: prefs.lineHeight, format: (v) => v.toFixed(1), onChange: (v) => { lhVal.textContent = v.toFixed(1); apply({ lineHeight: v }); } });
+    const lsText = (v) => `${v.toFixed(2)} em`;
+    const lsVal = h('span', { class: 'scale-value', text: lsText(prefs.letterSpacing) });
+    const ls = detent({ label: 'Letter spacing', min: LETTER_SPACING.MIN, max: LETTER_SPACING.MAX, step: LETTER_SPACING.STEP, value: prefs.letterSpacing, format: lsText, onChange: (v) => { lsVal.textContent = lsText(v); apply({ letterSpacing: v }); } });
+
+    const switchRow = (label, detail, key) => h('div', { class: 'set-row' },
+      h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: label }), detail ? h('span', { class: 'action-detail', text: detail }) : null),
+      switchControl({ label, value: prefs[key], onChange: (v) => apply({ [key]: v }) }));
+
+    // Library and privacy
+    const restoreInput = h('input', { class: 'visually-hidden', attrs: { type: 'file', accept: '.json,application/json', tabindex: '-1', 'aria-hidden': 'true' } });
+    restoreInput.addEventListener('change', () => {
+      const f = restoreInput.files?.[0];
+      restoreInput.value = '';
+      if (f) cb.onRestore(f);
+    });
+    const buttonRow = (ic, label, detail, fn, danger = false) => h('button', { class: `set-row set-button${danger ? ' is-danger' : ''}`, attrs: { type: 'button' }, on: { click: fn } },
+      h('span', { class: 'action-icon' }, icon(ic, 22)),
+      h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: label }), detail ? h('span', { class: 'action-detail', text: detail }) : null));
+
+    booksRow = h('div', {});
+    paintBooksRow();
+
+    scroll.replaceChildren(
+      h('div', { class: 'column' },
+        section('Voice', voiceBox, h('div', { attrs: { style: 'margin-top:12px' } }, previewBtn)),
+        section('Reading',
+          h('p', { class: 'set-sub', text: 'Speed' }), speed,
+          h('div', { class: 'set-list' },
+            switchRow('Underline each word', 'Follow the voice word by word.', 'wordHighlight'),
+            switchRow('Academic mode for PDFs', 'Skips citations, bracketed numbers and web addresses while reading.', 'academicPdf')),
+          h('p', { class: 'set-sub', text: 'Pause between paragraphs' }), pause),
+        section('Page',
+          preview,
+          h('p', { class: 'set-sub', text: 'Colour' }), page,
+          h('div', { class: 'set-list' }, switchRow('Follow the phone’s dark mode', 'Uses the Night page colour when the phone is dark.', 'followDark')),
+          h('p', { class: 'set-sub', text: 'Text size' }), h('div', { class: 'scale-row' }, size, sizeVal),
+          h('p', { class: 'set-sub', text: 'Line spacing' }), h('div', { class: 'scale-row' }, lh, lhVal),
+          h('p', { class: 'set-sub', text: 'Letter spacing' }), h('div', { class: 'scale-row' }, ls, lsVal)),
+        section('Library and privacy',
+          h('div', { class: 'set-list' },
+            switchRow('Keep items for 30 days', 'Turn off to keep items until you remove them. The newest 30 are kept either way.', 'keepThirtyDays'),
+            buttonRow('trash', 'Clear recent items', 'Removes everything from your library', () => cb.onClearRecent(), true),
+            buttonRow('upload', 'Back up', 'Saves your library, places and notes to a file', () => cb.onBackup()),
+            buttonRow('library', 'Restore from a backup', 'Adds what is in a Lector backup file', () => restoreInput.click()),
+            restoreInput,
+            booksRow),
+          status),
+        section('About',
+          h('p', { class: 'about-text', text: 'Everything stays on this phone. No accounts, no tracking. The network is used only for a page or PDF link you send, the voice download, and Google Play Books if you connect it.' }),
+          h('p', { class: 'about-meta' }, h('span', { text: `Lector ${cb.version}` }), ' ', h('button', { class: 'btn-text', attrs: { type: 'button' }, text: 'Licences', on: { click: () => cb.onLicences() } }))),
+      ));
+  }
+
+  function paintBooksRow() {
+    if (!booksRow) return;
+    const on = cb.booksConnected();
+    booksRow.replaceChildren(h('button', { class: 'set-row set-button', attrs: { type: 'button' }, on: { click: () => (on ? cb.onDisconnectBooks() : cb.onConnectBooks()) } },
+      h('span', { class: 'action-icon' }, icon('book', 22)),
+      h('span', { class: 'action-text' },
+        h('span', { class: 'action-label', text: on ? 'Disconnect Google Play Books' : 'Connect Google Play Books' }),
+        h('span', { class: 'action-detail', text: on ? 'Connected. Lector only reads your book list and free books.' : 'Shows your Play Books library. Needs one-time setup.' }))));
+  }
+
+  return {
+    el,
+    /** Rebuilds the screen from the current prefs (on opening, and after a restore). */
+    open() { status.textContent = ''; build(); scroll.scrollTop = 0; },
+    refreshBooks: paintBooksRow,
+    say(msg) { status.textContent = msg; },
+    focusBack: () => backBtn.focus(),
+  };
+}

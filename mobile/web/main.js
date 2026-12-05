@@ -21,15 +21,30 @@ import { NativeTtsEngine } from './lib/native-tts-engine.js';
 import { ArticleError, fetchArticle, hostOf } from './lib/article.js';
 import { interpretShared } from './lib/shared-input.js';
 import { openFileBytes, DocumentError, typeLabel } from './lib/documents.js';
-import { createHistory } from './lib/history.js';
-import { loadPrefs, updatePrefs } from './lib/prefs.js';
-import { createHome } from './ui/home.js';
+import { createHistory, progressOf } from './lib/history.js';
+import { effectivePrefs, loadPrefs, updatePrefs } from './lib/prefs.js';
+import { createDocCache } from './lib/doc-cache.js';
+import { createNotes } from './lib/notes.js';
+import { exportBackup, importBackup } from './lib/backup.js';
+import { academicRules } from './lib/academic.js';
+import { findInDocument } from './lib/search.js';
+import { createGoogleBooks } from './lib/google-books.js';
+import { Clipboard } from '@capacitor/clipboard';
+import { createLibrary } from './ui/library.js';
 import { createReader } from './ui/reader.js';
 import { closeTop, hasSheet } from './ui/sheet.js';
-import { openTextView, openVoiceAndLook } from './ui/voice-sheet.js';
+import { createSettings, openTextView } from './ui/settings.js';
+import { openAddSheet, ACCEPT } from './ui/add-sheet.js';
+import { openActionList } from './ui/action-list.js';
+import { openContents, currentHeading } from './ui/contents.js';
+import { openSearchSheet } from './ui/search-sheet.js';
+import { openNotesSheet, openNoteEditor } from './ui/notes-sheet.js';
+import { openQuickSheet } from './ui/quick-sheet.js';
+import { toast } from './ui/toast.js';
 
 const ShareIn = registerPlugin('ShareIn');
 const FileIn = registerPlugin('FileIn'); // native only: a file shared from another app
+const GoogleAuth = registerPlugin('GoogleAuth'); // native only: Google sign-in for Play Books
 const native = Capacitor.isNativePlatform();
 const quiet = (fn) => {
   try {
@@ -49,35 +64,47 @@ const PACK_LOADERS = {
   'transport-transit': () => import('../../src/pronunciation/packs/transport-transit.json'),
   'academic-citations': () => import('../../src/pronunciation/packs/academic-citations.json'),
 };
-async function loadRules(prefs) {
+async function loadRules(prefs, academic = false) {
   const layers = [];
   if (prefs.packs.general !== false) layers.push(general.entries);
   for (const [id, load] of Object.entries(PACK_LOADERS)) {
-    if (!prefs.packs[id]) continue;
+    if (!prefs.packs[id] && !(academic && id === 'academic-citations')) continue;
     try {
       layers.push((await load()).default.entries);
     } catch {
       /* a pack that fails to load is skipped */
     }
   }
-  return compileRules(layers);
+  // Academic mode adds its removals as the top layer; the output is already compiled.
+  return academic ? academicRules({ layers }) : compileRules(layers);
 }
 
 // ---- state ------------------------------------------------------------------------------------
 let prefs = loadPrefs();
 const history = createHistory();
+history.setMaxAge(prefs.keepThirtyDays ? 30 : Infinity);
+const notes = createNotes();
+const docCache = createDocCache();
+const books = createGoogleBooks({ auth: GoogleAuth, http: CapacitorHttp });
 const engine = new NativeTtsEngine(TextToSpeech);
 const controller = new PlaybackController(engine);
 controller.setSpeed(prefs.speed);
 controller.setParagraphPause(prefs.paragraphPauseMs);
-loadRules(prefs).then((r) => controller.setRules(r));
 
-let view = 'home';
+let view = 'library';
+let settingsReturn = 'library';
 let currentId = null;
+let currentItem = null; // {title, source, kind, url, notes, cover}
 let currentVoice = '';
 let finished = false;
 let openToken = 0;
 let retryFn = null;
+let academic = false;
+let keepAlive = false; // reading continues behind the Library (mini player)
+let booksConnected = false;
+
+const rebuildRules = () => loadRules(prefs, academic).then((r) => controller.setRules(r));
+rebuildRules();
 
 engine.pickVoice(prefs.voiceURI).then((v) => {
   if (v) {
@@ -86,28 +113,39 @@ engine.pickVoice(prefs.voiceURI).then((v) => {
   }
 }).catch(() => {});
 
+const phoneDark = matchMedia('(prefers-color-scheme: dark)');
+const shownPrefs = () => effectivePrefs(prefs, phoneDark.matches);
+
 // ---- screens ----------------------------------------------------------------------------------
-const home = createHome({
-  onRead: (text) => {
-    home.clearField();
-    openShared({ text });
-  },
-  onFile: (file) => openPickedFile(file),
+const library = createLibrary({
   onOpen: (id) => openRecent(id),
-  onRemove: async (id) => {
-    await history.remove(id);
-    refreshHome();
+  onRemove: (ids) => removeItems(ids),
+  onAdd: () => openAdd(),
+  onSettings: () => openSettings('library'),
+  onSort: (sort) => {
+    prefs = updatePrefs({ librarySort: sort });
+    library.setSort(sort);
   },
-  onClear: async () => {
-    await history.clear();
-    refreshHome();
+  onMini: {
+    onToggle: () => controller.togglePlayPause(),
+    onOpen: () => showReader(),
+    onClose: () => closeMini(),
   },
-  onSettings: () => openSettings(),
+  onGetBook: () => openExternal('https://play.google.com/books'),
+  onConnect: () => connectBooks(),
+  loadBooks: async () => {
+    const shelves = await books.shelves();
+    return Promise.all(shelves.slice(0, 8).map(async (shelf) => ({ shelf, volumes: await books.volumes(shelf.id) })));
+  },
+  onBookRead: (v) => openBook(v),
+  onBookOpenInPlay: (v) => openExternal(v.playUrl),
+  bookError: (e) => bookMessage(e),
 });
 
 const reader = createReader({
   onBack: () => showHome(),
-  onSettings: () => openSettings(),
+  onQuick: () => openQuick(),
+  onMore: () => openOverflow(),
   onPlay: () => {
     if (finished) finished = false;
     controller.togglePlayPause();
@@ -118,110 +156,214 @@ const reader = createReader({
     const at = SPEED.PRESETS.reduce((best, v, i) => (Math.abs(v - controller.speed) < Math.abs(SPEED.PRESETS[best] - controller.speed) ? i : best), 0);
     setSpeed(SPEED.PRESETS[(at + 1) % SPEED.PRESETS.length]);
   },
+  onSleep: () => openSleep(),
   onReturn: () => surface.returnToCurrent(),
   onRetry: () => retryFn?.(),
+  onSeek: (i) => goTo(i),
+  previewFor: (i) => headingFor(i),
 });
 
 const surface = new ReadingSurface(reader.reading);
 surface.onAwayChange((away) => reader.setAway(away));
 
+const settings = createSettings({
+  version: typeof __LECTOR_VERSION__ === 'string' ? __LECTOR_VERSION__ : 'dev',
+  getPrefs: () => prefs,
+  onPrefs: (patch) => applyPrefsPatch(patch),
+  getSpeed: () => controller.speed,
+  onSpeed: (v) => setSpeed(v),
+  engine,
+  voiceURI: () => currentVoice || prefs.voiceURI,
+  onVoice: (uri) => {
+    currentVoice = uri;
+    prefs = updatePrefs({ voiceURI: uri });
+    controller.setVoice(uri);
+  },
+  onPreview: (uri) => previewVoice(uri),
+  onBack: () => closeSettings(),
+  onClearRecent: () => confirmClear(),
+  onBackup: () => backUp(),
+  onRestore: (file) => restoreFrom(file),
+  booksConnected: () => booksConnected,
+  onConnectBooks: () => connectBooks(),
+  onDisconnectBooks: () => disconnectBooks(),
+  onLicences: () => openTextView('Licences', loadLicences),
+});
+
 const app = document.getElementById('app');
-app.append(home.el, reader.el);
-const toastEl = h('div', { class: 'toast', attrs: { role: 'status', 'aria-live': 'polite', hidden: true } });
-document.body.append(toastEl);
+app.append(library.el, reader.el, settings.el);
+
+// A hidden file input that the Add sheet, the shortcut and the Quick Settings tile all use.
+const picker = h('input', { class: 'visually-hidden', attrs: { type: 'file', id: 'doc-input', tabindex: '-1', 'aria-hidden': 'true', accept: ACCEPT } });
+picker.addEventListener('change', () => {
+  const file = picker.files?.[0];
+  picker.value = '';
+  if (file) openPickedFile(file);
+});
+document.body.append(picker);
+const pickFile = () => picker.click();
 
 function applyAllPrefs() {
-  reader.applyPrefs(prefs);
-  surface.applyPrefs(prefs);
+  const p = shownPrefs();
+  surface.applyPrefs(p);
+  reader.applyPrefs(p);
+  // The shared surface sets spacing from its multiplier; the phone's own letter spacing (em) wins.
+  for (const k of ['--read-ls', '--read-ws']) reader.reading.style.setProperty(k, reader.el.style.getPropertyValue(k));
 }
 applyAllPrefs();
 reader.setSpeed(controller.speed);
+phoneDark.addEventListener?.('change', () => { if (prefs.followDark) applyAllPrefs(); });
+
+function applyPrefsPatch(patch) {
+  const before = prefs;
+  prefs = updatePrefs(patch);
+  applyAllPrefs();
+  if ('paragraphPauseMs' in patch) controller.setParagraphPause(prefs.paragraphPauseMs);
+  if ('keepThirtyDays' in patch) {
+    history.setMaxAge(prefs.keepThirtyDays ? 30 : Infinity);
+    refreshLibrary();
+  }
+  if (before.packs !== prefs.packs) rebuildRules();
+  if (controller.doc && view === 'reader') requestAnimationFrame(() => surface.setSentence(controller.doc.sentences[controller.index]));
+  return prefs;
+}
 
 function showView(next) {
   view = next;
   app.dataset.view = next;
-  home.el.hidden = next !== 'home';
+  library.el.hidden = next !== 'library';
   reader.el.hidden = next !== 'reader';
+  settings.el.hidden = next !== 'settings';
+  paintMini();
 }
 
-async function refreshHome() {
+async function refreshLibrary() {
   try {
-    home.refresh(await history.list());
+    library.refresh(await history.list(), { sort: prefs.librarySort });
   } catch {
-    home.refresh([]);
+    library.refresh([]);
   }
+  paintMini();
 }
 
+/** Leaves the reader. Reading carries on behind the Library when it is playing (mini player). */
 function showHome() {
   flushPosition();
-  controller.stop();
-  openToken++;
+  reader.setFocus(false);
+  const on = controller.state === STATES.PLAYING || controller.state === STATES.PREPARING;
+  if (on && currentId) keepAlive = true;
+  else {
+    keepAlive = false;
+    controller.stop();
+    clearSleep();
+    openToken++;
+  }
   retryFn = null;
   reader.setStatus(null);
-  showView('home');
-  refreshHome();
+  showView('library');
+  refreshLibrary();
 }
 
-let toastTimer = 0;
-function toast(msg) {
-  toastEl.textContent = msg;
-  toastEl.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 4500);
+function showReader() {
+  if (!currentId) return;
+  showView('reader');
+  requestAnimationFrame(() => controller.doc && surface.setSentence(controller.doc.sentences[controller.index]));
+}
+
+function closeMini() {
+  keepAlive = false;
+  controller.stop();
+  clearSleep();
+  flushPosition();
+  paintMini();
+}
+
+function paintMini() {
+  const live = keepAlive && view !== 'reader' && currentId && controller.doc && !finished;
+  if (!live) return library.setMini(null);
+  const s = controller.state;
+  library.setMini({
+    title: currentItem?.title,
+    source: currentItem?.source || (currentItem?.kind === 'text' ? 'Pasted text' : ''),
+    playing: s === STATES.PLAYING || s === STATES.PREPARING,
+    progress: lastDetail && lastDetail.total > 1 ? lastDetail.index / (lastDetail.total - 1) : 0,
+  });
 }
 
 // ---- reading ----------------------------------------------------------------------------------
-async function startReading({ id, kind, url = '', title, source, blocks, notes = null, position = 0, autoplay = true, token = ++openToken }) {
+async function startReading({ id, kind, url = '', title, source, blocks, notes: docNotes = null, position = 0, autoplay = true, cover = '', origin = '', academic: wantAcademic, token = ++openToken }) {
   const doc = buildDocument(blocks, { title, source });
   if (!doc.sentences.length) return showError('no-text', null, token);
   const startAt = position >= doc.sentences.length - 1 ? 0 : position;
   try {
-    id ??= await history.save({ kind, url, title, source, blocks, notes, sentences: doc.sentences.length });
+    id ??= await history.save({ kind, url, title, source, blocks, notes: docNotes, sentences: doc.sentences.length, cover, origin });
   } catch {
     id = null; // the page still reads if the recent list cannot be written
   }
   if (token !== openToken) return;
+  clearSleep();
+  keepAlive = false;
   currentId = id;
+  currentItem = { kind, url, title, source, notes: docNotes, cover };
   finished = false;
+  lastDetail = null;
+  const isPdf = kind === 'document' && /^PDF\b/i.test(source || '');
+  const nextAcademic = wantAcademic ?? (isPdf && prefs.academicPdf);
+  if (nextAcademic !== academic) {
+    academic = nextAcademic;
+    await rebuildRules();
+    if (token !== openToken) return;
+  }
   surface.clear();
+  reader.setFocus(false);
   reader.setHeader(source || 'Pasted text', title);
   reader.setStatus(null);
-  reader.setNotice(noticeFor(notes));
+  reader.setNotice(noticeFor(docNotes));
   controller.setDocument(doc, startAt);
   showView('reader');
   await surface.render(doc);
   if (token !== openToken) return;
   surface.setSentence(doc.sentences[controller.index]);
+  paintMarks();
   if (autoplay) controller.play({ fromGesture: false });
 }
 
 async function openRecent(id) {
+  // The item that is already open (reading behind the Library) just comes back.
+  if (id === currentId && controller.doc) return showReader();
   const item = await history.get(id).catch(() => null);
-  if (!item) return refreshHome();
-  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: item.position ?? 0 });
-  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences }).catch(() => {});
+  if (!item || !item.blocks) return refreshLibrary();
+  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: item.position ?? 0, cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined });
+  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin }).catch(() => {});
 }
 
 const ERRORS = {
   'bad-url': ["That doesn't look like a web address Lector can open.", false],
-  offline: ["Couldn't reach that page. Check your connection, or copy the text and paste it on the Home screen.", true],
+  offline: ["Couldn't reach that page. Check your connection, or copy the text and paste it into Lector.", true],
   'not-html': ["That link isn't a web page Lector can read yet.", false],
   'too-big': ['That page is too big for Lector to read.', false],
   'no-text': ["Lector couldn't find any text on that page.", false],
   // documents
   scanned: ["This PDF is pictures of pages, not text. Lector can't read scans yet.", false],
-  drm: ["This book is copy-protected, so Lector can't open it. Books you can download as DRM-free EPUB or PDF from Google Play Books will work.", false],
-  unsupported: ["Lector can read PDF, EPUB, Word (.docx) and text files.", false],
+  drm: ["This book is protected by its publisher, so Lector can't read it. Nothing has changed: it still opens in the app you bought it from.", false],
+  unsupported: ['Lector can read PDF, EPUB, Word (.docx) and text files.', false],
   'doc-too-big': ['That file is too big for Lector to read. The limit is 60 MB.', false],
   'doc-empty': ["Lector couldn't find any text in that file.", false],
   unreadable: ["Lector couldn't open that file. It may be damaged.", false],
-  password: ['This PDF is password-protected, so Lector can\'t open it.', false],
+  password: ["This PDF is password-protected, so Lector can't open it.", false],
+  // Play Books
+  'not-configured': ["Google Play Books isn't set up on this phone yet.", false],
+  'not-connected': ['Connect Google Play Books first, then try again.', false],
+  cancelled: ['Connecting to Google Play Books was cancelled.', false],
+  locked: ['This book is locked by its publisher. You can open it in Play Books instead.', false],
+  'no-file': ["Google Play Books didn't offer a file for this book.", false],
 };
 const DOC_ERROR_KEY = { 'too-big': 'doc-too-big', 'no-text': 'doc-empty' };
 function showError(code, detail, token) {
   if (token !== openToken) return;
   controller.stop();
   surface.clear();
+  keepAlive = false;
   const [message, retry] = code === 'http' ? [`That page didn't open (error ${detail || 'unknown'}).`, true] : ERRORS[code] ?? ['Something went wrong opening that page.', true];
   reader.setStatus({ kind: 'error', message, retry });
   showView('reader');
@@ -239,6 +381,7 @@ async function openShared(input) {
   const site = hostOf(r.url);
   retryFn = () => openShared(input);
   controller.stop();
+  keepAlive = false;
   surface.clear();
   reader.setHeader(site, r.title);
   reader.setStatus({ kind: 'loading', site });
@@ -256,28 +399,29 @@ async function openShared(input) {
 }
 
 // ---- documents: PDF, EPUB, Word, text -----------------------------------------------------------
-function noticeFor(notes) {
-  if (!notes) return '';
+function noticeFor(n) {
+  if (!n) return '';
   const parts = [];
-  const s = notes.setAside;
+  const s = n.setAside;
   if (s) {
     const labels = [['references', 'reference', 'references'], ['footnotes', 'footnote', 'footnotes'], ['tables', 'table', 'tables'], ['figures', 'figure', 'figures'], ['captions', 'caption', 'captions'], ['other', 'other item', 'other items']];
     const list = labels.filter(([k]) => s[k] > 0).map(([k, one, many]) => `${s[k]} ${s[k] === 1 ? one : many}`);
     if (list.length) parts.push(`Set aside, not read: ${list.join(', ')}.`);
   }
-  const scans = notes.scanPages ?? [];
+  const scans = n.scanPages ?? [];
   if (scans.length) {
     const shown = scans.length > 8 ? `${scans.slice(0, 8).join(', ')} and ${scans.length - 8} more` : scans.join(', ');
     parts.push(`${scans.length === 1 ? 'Page' : 'Pages'} ${shown} ${scans.length === 1 ? 'is a scanned picture' : 'are scanned pictures'} and can't be read yet.`);
   }
-  if (notes.truncated) parts.push('This document is very long, so only the first part is here.');
+  if (n.truncated) parts.push('This document is very long, so only the first part is here.');
   return parts.join(' ');
 }
 
-/** Reads a file's bytes with the document reader, with page progress, then starts reading it. */
-async function openDocumentBytes({ bytes, name, mime, token = ++openToken }) {
+/** Reads a file's bytes with the document reader (or the cache), then starts reading it. */
+async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', token = ++openToken }) {
   retryFn = null;
   controller.stop();
+  keepAlive = false;
   surface.clear();
   reader.setHeader('Opening', name);
   reader.setStatus({ kind: 'loading', title: /\.pdf$/i.test(name) || /pdf/i.test(mime) ? 'Opening the PDF…' : 'Opening the document…' });
@@ -285,21 +429,33 @@ async function openDocumentBytes({ bytes, name, mime, token = ++openToken }) {
   showView('reader');
   let last = 0;
   try {
-    const d = await openFileBytes(bytes, {
-      name,
-      mime,
-      onProgress: (page, total) => {
-        const now = Date.now();
-        if (token !== openToken || (page < total && now - last < 400)) return;
-        last = now;
-        reader.setLoadingTitle(`Reading page ${page} of ${total}…`);
-      },
-    });
+    let key = null;
+    let d = null;
+    try {
+      key = await docCache.keyFor(bytes);
+      d = await docCache.get(key);
+    } catch {
+      /* the cache is a convenience; reading goes on without it */
+    }
+    if (token !== openToken) return;
+    if (!d) {
+      d = await openFileBytes(bytes, {
+        name,
+        mime,
+        onProgress: (page, total) => {
+          const now = Date.now();
+          if (token !== openToken || (page < total && now - last < 400)) return;
+          last = now;
+          reader.setLoadingTitle(`Reading page ${page} of ${total}…`);
+        },
+      });
+      if (key) docCache.put(key, d).catch(() => {});
+    }
     if (token !== openToken) return;
     const label = d.pages ? `${typeLabel(d.kind)} · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}` : typeLabel(d.kind);
-    const notes = { setAside: d.setAside, scanPages: d.scanPages, truncated: d.truncated };
-    const hasNotes = (d.setAside && Object.values(d.setAside).some((n) => n > 0)) || d.scanPages?.length || d.truncated;
-    await startReading({ kind: 'document', title: d.title, source: label, blocks: d.blocks, notes: hasNotes ? notes : null, token });
+    const n = { setAside: d.setAside, scanPages: d.scanPages, truncated: d.truncated };
+    const hasNotes = (d.setAside && Object.values(d.setAside).some((x) => x > 0)) || d.scanPages?.length || d.truncated;
+    await startReading({ kind: 'document', title: d.title, source: label, blocks: d.blocks, notes: hasNotes ? n : null, cover, origin, token });
   } catch (e) {
     if (e instanceof DocumentError) showError(DOC_ERROR_KEY[e.code] ?? e.code, e.detail, token);
     else showError('unreadable', null, token);
@@ -347,6 +503,66 @@ async function takeFile() {
   }
 }
 
+// ---- Google Play Books --------------------------------------------------------------------------
+const BOOK_MESSAGES = {
+  'not-configured': "Google Play Books isn't set up on this phone yet.",
+  cancelled: 'Connecting to Google Play Books was cancelled.',
+  offline: "Couldn't reach Google. Check your connection and try again.",
+  'not-connected': 'Connect Google Play Books first.',
+  http: "Google Play Books didn't answer. Try again in a moment.",
+  locked: 'This book is locked by its publisher. You can open it in Play Books instead.',
+  'no-file': "Google Play Books didn't offer a file for this book.",
+};
+const bookMessage = (e) => BOOK_MESSAGES[e?.code] ?? "Something went wrong with Google Play Books. Try again.";
+
+function openExternal(url) {
+  try {
+    window.open(url, '_system');
+  } catch {
+    toast("Couldn't open the browser.");
+  }
+}
+
+async function connectBooks() {
+  try {
+    await books.connect();
+    booksConnected = true;
+    library.setBooksConnected(true, { show: true });
+    settings.refreshBooks();
+    if (view !== 'library' && view !== 'settings') showHome();
+    if (view === 'settings') settings.say('Google Play Books is connected.');
+    else toast('Google Play Books is connected.');
+  } catch (e) {
+    toast(bookMessage(e));
+  }
+}
+async function disconnectBooks() {
+  await books.disconnect().catch(() => {});
+  booksConnected = false;
+  library.setBooksConnected(false);
+  settings.refreshBooks();
+  settings.say('Google Play Books is disconnected.');
+}
+
+async function openBook(v) {
+  if (v.locked || !v.format) return openExternal(v.playUrl);
+  const token = ++openToken;
+  controller.stop();
+  keepAlive = false;
+  surface.clear();
+  reader.setHeader('Play Books', v.title);
+  reader.setNotice('');
+  reader.setStatus({ kind: 'loading', title: 'Getting your book…', site: v.title });
+  showView('reader');
+  try {
+    const f = await books.download(v);
+    if (token !== openToken) return;
+    await openDocumentBytes({ bytes: f.bytes, name: f.name, mime: f.mime, cover: v.cover, origin: 'play-books', token });
+  } catch (e) {
+    showError(e?.code && ERRORS[e.code] ? e.code : e?.code === 'http' ? 'http' : 'offline', e?.message, token);
+  }
+}
+
 // ---- playback events --------------------------------------------------------------------------
 function paintTransport() {
   const s = controller.state;
@@ -356,6 +572,14 @@ function paintPosition({ index, total }) {
   const doc = controller.doc;
   const minutesLeft = doc ? formatTimeLeft(charsRemaining(doc, index), controller.speed, PACING.CHARS_PER_SECOND_AT_1X) : 0;
   reader.setPosition({ index, total, minutesLeft });
+}
+
+/** The heading the sentence sits under, for the scrubber and the line above the transport bar. */
+function headingFor(i) {
+  const heads = controller.doc?.headings;
+  if (!heads?.length) return '';
+  const at = currentHeading(heads, i);
+  return at >= 0 ? heads[at].text : '';
 }
 
 let lastDetail = null;
@@ -380,7 +604,13 @@ controller.on('position', (d) => {
   paintTransport();
   paintPosition(d);
   surface.setSentence(d.sentence);
-  if (view === 'reader') savePositionSoon();
+  if (currentId) savePositionSoon();
+  if (sleep?.section !== undefined && d.index >= sleep.section) {
+    controller.pause();
+    clearSleep();
+    toast('Paused at the end of the section.');
+  }
+  if (view !== 'reader') paintMini();
 });
 controller.on('word', (w) => surface.setWord(w, prefs.wordHighlight));
 controller.on('state', (s) => {
@@ -388,27 +618,394 @@ controller.on('state', (s) => {
   const on = s === STATES.PLAYING || s === STATES.PREPARING;
   quiet(() => (on ? KeepAwake.keepAwake() : KeepAwake.allowSleep()));
   if (!on) flushPosition();
+  if (s === STATES.IDLE && view !== 'reader') keepAlive = false;
+  paintMini();
 });
 controller.on('finished', () => {
   finished = true;
   paintTransport();
   flushPosition();
+  clearSleep();
   reader.announce('Finished reading.');
+  paintMini();
 });
 controller.on('needs-gesture', () => toast('Tap play to start.'));
 controller.on('error', ({ code }) => {
   toast(code === 'voice-unavailable' ? 'No voice is available. Install one in Android Settings, then come back.' : "Couldn't read aloud just now. Try again.");
 });
 
-// Tap a sentence to jump to it.
-reader.reading.addEventListener('click', (e) => {
+/** Moves to a sentence and brings it into view, whether or not it is playing. */
+function goTo(i) {
   const doc = controller.doc;
-  if (!doc || window.getSelection?.()?.toString()) return;
-  const hit = surface.hitTest(e.clientX, e.clientY);
-  if (!hit) return;
+  if (!doc) return;
+  const at = Math.min(doc.sentences.length - 1, Math.max(0, i));
+  controller.jumpTo(at);
+  surface.setSentence(doc.sentences[at]);
+  surface.returnToCurrent();
+}
+
+// ---- tapping, long-pressing and focus mode in the text --------------------------------------------
+/** The sentence under a point, only when the point is on or just beside the words. */
+function sentenceUnder(x, y) {
+  const doc = controller.doc;
+  if (!doc) return null;
+  const hit = surface.hitTest(x, y);
+  if (!hit) return null;
+  const el = reader.reading.querySelector(`[data-i="${hit.blockIndex}"]`);
+  const node = el?.firstChild;
+  if (!node || !node.length) return null;
+  const range = new Range();
+  const from = Math.min(hit.offset, node.length - 1);
+  range.setStart(node, Math.max(0, from));
+  range.setEnd(node, Math.min(node.length, Math.max(0, from) + 1));
+  const near = [...range.getClientRects()].some((r) => x >= r.left - 24 && x <= r.right + 24 && y >= r.top - 12 && y <= r.bottom + 12);
+  if (!near) return null;
   const i = sentenceAt(doc, hit.blockIndex, hit.offset);
-  if (i >= 0) controller.jumpTo(i);
+  return i >= 0 ? i : null;
+}
+
+let pressTimer = 0;
+let pressFrom = null;
+let pressed = false;
+reader.reading.addEventListener('pointerdown', (e) => {
+  pressed = false;
+  pressFrom = { x: e.clientX, y: e.clientY };
+  clearTimeout(pressTimer);
+  pressTimer = setTimeout(() => {
+    const i = sentenceUnder(pressFrom.x, pressFrom.y);
+    if (i === null) return;
+    pressed = true;
+    try { navigator.vibrate?.(10); } catch { /* no haptics */ }
+    openSentenceActions(i);
+  }, 520);
 });
+reader.reading.addEventListener('pointermove', (e) => {
+  if (pressFrom && Math.hypot(e.clientX - pressFrom.x, e.clientY - pressFrom.y) > 10) clearTimeout(pressTimer);
+});
+for (const t of ['pointerup', 'pointercancel']) reader.reading.addEventListener(t, () => clearTimeout(pressTimer));
+reader.reading.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// Tap a sentence to start there. Tap the space around the text to hide or show the bars.
+reader.reading.addEventListener('click', (e) => {
+  if (pressed) { pressed = false; return; }
+  const doc = controller.doc;
+  if (!doc) return;
+  const i = sentenceUnder(e.clientX, e.clientY);
+  if (i === null) {
+    reader.setFocus(!reader.focus);
+    return;
+  }
+  controller.jumpTo(i);
+  if (controller.state !== STATES.PLAYING && controller.state !== STATES.PREPARING) controller.play({ fromGesture: true });
+});
+
+// ---- bookmarks and highlights ---------------------------------------------------------------------
+const marks = globalThis.CSS?.highlights && globalThis.Highlight ? new Highlight() : null;
+if (marks) {
+  marks.priority = -1;
+  CSS.highlights.set('reader-marks', marks);
+}
+async function paintMarks() {
+  if (!marks) return;
+  marks.clear();
+  const id = currentId;
+  if (!id || !controller.doc) return;
+  let rows = [];
+  try { rows = await notes.list(id); } catch { return; }
+  if (id !== currentId) return;
+  for (const r of rows) {
+    if (r.type !== 'highlight') continue;
+    const s = controller.doc.sentences[r.sentence];
+    const node = s && reader.reading.querySelector(`[data-i="${s.blockIndex}"]`)?.firstChild;
+    if (!node) continue;
+    const range = new Range();
+    range.setStart(node, Math.min(s.start, node.length));
+    range.setEnd(node, Math.min(s.end, node.length));
+    marks.add(range);
+  }
+}
+
+function openSentenceActions(i) {
+  const s = controller.doc.sentences[i];
+  const doc = controller.doc;
+  const preview = s.text.length > 90 ? `${s.text.slice(0, 87)}…` : s.text;
+  const save = async (note) => {
+    if (!currentId) return toast("Couldn't save that.");
+    try {
+      await notes.addHighlight(currentId, { start: s.start, end: s.end, text: s.text, note, sentence: i });
+      paintMarks();
+      toast(note ? 'Highlight and note saved.' : 'Highlighted.');
+    } catch {
+      toast("Couldn't save that.");
+    }
+  };
+  openActionList({
+    title: 'This sentence',
+    intro: preview,
+    items: [
+      { icon: 'highlight', label: 'Highlight', onSelect: () => save('') },
+      { icon: 'note', label: 'Add note', onSelect: () => openNoteEditor({ text: s.text, onSave: (n) => save(n) }) },
+      { icon: 'copy', label: 'Copy', onSelect: () => copyText(s.text) },
+      { icon: 'play', label: 'Read from here', onSelect: () => { controller.jumpTo(i); controller.play({ fromGesture: true }); } },
+    ].filter(Boolean),
+  });
+  void doc;
+}
+
+async function copyText(t) {
+  try {
+    await Clipboard.write({ string: t });
+    toast('Copied.');
+  } catch {
+    try {
+      await navigator.clipboard.writeText(t);
+      toast('Copied.');
+    } catch {
+      toast("Couldn't copy.");
+    }
+  }
+}
+
+// ---- reader menus -------------------------------------------------------------------------------
+function openOverflow() {
+  const doc = controller.doc;
+  if (!doc) return;
+  const hasNotes = currentItem?.kind === 'document' || Boolean(currentItem?.notes);
+  openActionList({
+    title: 'More',
+    items: [
+      { icon: 'list', label: 'Contents', onSelect: () => openContents({ doc, index: controller.index, onJump: goTo }) },
+      { icon: 'bookmark', label: 'Bookmarks and highlights', onSelect: () => openNotes() },
+      { icon: 'search', label: 'Search in text', onSelect: () => openSearchSheet({ find: (q) => findInDocument(doc, q), onJump: goTo }) },
+      { icon: 'bookmark', label: 'Add bookmark', onSelect: () => addBookmark() },
+      { icon: 'focus', label: 'Hide the bars', detail: 'Tap the space around the text to bring them back.', onSelect: () => reader.setFocus(true) },
+      hasNotes ? { icon: 'aside', label: 'What was set aside', onSelect: () => openSetAside() } : null,
+      { icon: 'graduation', label: 'Academic mode', detail: 'Skips citations, bracketed numbers and web addresses.', switch: { value: academic, onChange: (on) => setAcademic(on) } },
+      currentItem?.kind !== 'document' || currentItem?.url ? { icon: 'share', label: 'Share', onSelect: () => shareCurrent() } : null,
+      { icon: 'trash', label: 'Remove from library', danger: true, onSelect: () => currentId && removeItems([currentId], { leave: true }) },
+    ].filter(Boolean),
+  });
+}
+
+async function setAcademic(on) {
+  academic = on;
+  await rebuildRules();
+  if (currentId) history.patch(currentId, { academic: on }).catch(() => {});
+  // Rules are read as each sentence is prepared; restart the sentence so the change is heard now.
+  if (controller.state === STATES.PLAYING || controller.state === STATES.PREPARING) controller.jumpTo(controller.index);
+  toast(on ? 'Academic mode is on.' : 'Academic mode is off.');
+}
+
+function openSetAside() {
+  const text = noticeFor(currentItem?.notes);
+  openActionList({ title: 'What was set aside', intro: text || 'Nothing was set aside. Lector read everything it found.', items: [] });
+}
+
+async function addBookmark() {
+  const i = controller.index;
+  const s = controller.doc?.sentences[i];
+  if (!s || !currentId) return;
+  const label = headingFor(i) || (s.text.length > 70 ? `${s.text.slice(0, 67)}…` : s.text);
+  try {
+    await notes.addBookmark(currentId, { sentence: i, label });
+    toast('Bookmark added.');
+  } catch {
+    toast("Couldn't save that.");
+  }
+}
+
+function openNotes() {
+  const id = currentId;
+  openNotesSheet({
+    load: () => notes.list(id),
+    onJump: goTo,
+    onRemove: async (nid) => { await notes.remove(nid); paintMarks(); },
+    onExport: async () => {
+      const md = await notes.exportMarkdown(id, currentItem?.title || 'Untitled');
+      try {
+        if (navigator.share) await navigator.share({ title: currentItem?.title, text: md });
+        else await copyText(md);
+      } catch { /* share was dismissed */ }
+    },
+  });
+}
+
+async function shareCurrent() {
+  const it = currentItem;
+  if (!it) return;
+  const text = it.kind === 'url' ? it.url : (controller.doc?.blocks ?? []).map((b) => b.text).join('\n\n').slice(0, 20000);
+  try {
+    if (navigator.share) await navigator.share({ title: it.title, ...(it.kind === 'url' ? { url: it.url } : { text }) });
+    else await copyText(text);
+  } catch { /* share was dismissed */ }
+}
+
+function openQuick() {
+  openQuickSheet({
+    prefs,
+    speed: controller.speed,
+    onSpeed: (v) => setSpeed(v),
+    onPrefs: (patch) => applyPrefsPatch(patch),
+    onMore: () => openSettings('reader'),
+  });
+}
+
+// ---- sleep timer --------------------------------------------------------------------------------
+let sleep = null; // {until} or {section}
+let sleepTimer = 0;
+let sleepTick = 0;
+function clearSleep() {
+  sleep = null;
+  clearTimeout(sleepTimer);
+  clearInterval(sleepTick);
+  reader.setSleep('');
+}
+function setSleep(minutes) {
+  clearSleep();
+  if (minutes === 'section') {
+    const doc = controller.doc;
+    const next = doc?.headings.find((x) => x.sentenceIndex > controller.index);
+    sleep = { section: next ? next.sentenceIndex : doc.sentences.length };
+    reader.setSleep('Section');
+    toast(next ? 'Will pause at the end of this section.' : 'Will pause at the end of the text.');
+    return;
+  }
+  if (!minutes) return;
+  const until = Date.now() + minutes * 60_000;
+  sleep = { until };
+  const label = () => `${Math.max(1, Math.ceil((until - Date.now()) / 60_000))} min`;
+  reader.setSleep(label());
+  sleepTick = setInterval(() => reader.setSleep(label()), 20_000);
+  sleepTimer = setTimeout(() => {
+    controller.pause();
+    clearSleep();
+    toast('Sleep timer finished.');
+  }, minutes * 60_000);
+  toast(`Will pause in ${minutes} minutes.`);
+}
+function openSleep() {
+  const cur = !sleep ? 'off' : sleep.section !== undefined ? 'section' : 'timed';
+  openActionList({
+    title: 'Sleep timer',
+    radio: true,
+    items: [
+      { label: 'Off', checked: cur === 'off', onSelect: () => clearSleep() },
+      ...[15, 30, 45, 60].map((m) => ({ label: `${m} minutes`, onSelect: () => setSleep(m) })),
+      { label: 'End of section', checked: cur === 'section', onSelect: () => setSleep('section') },
+    ],
+  });
+}
+
+// ---- library actions ----------------------------------------------------------------------------
+function openAdd() {
+  openAddSheet({
+    onRead: (text) => openShared({ text }),
+    onPickFile: () => pickFile(),
+    onReadClipboard: () => readClipboardAndOpen(),
+    readClipboard: readClipboardText,
+    onGetBook: () => openExternal('https://play.google.com/books'),
+    onConnect: () => connectBooks(),
+    onShowBooks: () => library.setBooksConnected(true, { show: true }),
+    booksConnected,
+  });
+}
+
+async function readClipboardText() {
+  try {
+    const r = await Clipboard.read();
+    return typeof r?.value === 'string' ? r.value.trim() : '';
+  } catch {
+    return '';
+  }
+}
+async function readClipboardAndOpen() {
+  const t = await readClipboardText();
+  if (!t) return toast('Nothing copied yet.');
+  openShared({ text: t });
+}
+
+async function removeItems(ids, { leave = false } = {}) {
+  const gone = [];
+  for (const id of ids) {
+    const item = await history.get(id).catch(() => null);
+    if (!item) continue;
+    await history.remove(id).catch(() => {});
+    gone.push(item);
+  }
+  if (!gone.length) return;
+  if (currentId && ids.includes(currentId)) {
+    keepAlive = false;
+    controller.stop();
+    clearSleep();
+    currentId = null;
+    if (leave || view === 'reader') {
+      openToken++;
+      showView('library');
+    }
+  }
+  await refreshLibrary();
+  const n = gone.length;
+  toast(n === 1 ? 'Removed from your library.' : `Removed ${n} items.`, {
+    label: 'Undo',
+    onAction: async () => {
+      for (const it of gone) await history.restore(it).catch(() => {});
+      refreshLibrary();
+    },
+    onExpire: () => { for (const it of gone) notes.removeAll(it.id).catch(() => {}); },
+  });
+}
+
+function confirmClear() {
+  history.list().then((items) => {
+    if (!items.length) return settings.say('Your library is already empty.');
+    openActionList({
+      title: `Clear all ${items.length} ${items.length === 1 ? 'item' : 'items'}?`,
+      intro: 'This cannot be undone.',
+      items: [
+        { icon: 'trash', label: 'Clear', danger: true, onSelect: async () => {
+          if (currentId) { keepAlive = false; controller.stop(); currentId = null; }
+          await history.clear();
+          refreshLibrary();
+          settings.say('Library cleared.');
+        } },
+        { label: 'Keep', onSelect: () => {} },
+      ],
+    });
+  }).catch(() => {});
+}
+
+// ---- backup and restore -------------------------------------------------------------------------
+async function backUp() {
+  try {
+    const blob = await exportBackup();
+    const day = new Date().toISOString().slice(0, 10);
+    const a = h('a', { attrs: { href: URL.createObjectURL(blob), download: `lector-backup-${day}.json` } });
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    settings.say('Backup saved to your downloads.');
+  } catch {
+    settings.say("Couldn't make a backup just now.");
+  }
+}
+async function restoreFrom(file) {
+  try {
+    const r = await importBackup(file);
+    prefs = loadPrefs();
+    history.setMaxAge(prefs.keepThirtyDays ? 30 : Infinity);
+    applyAllPrefs();
+    controller.setSpeed(prefs.speed);
+    controller.setParagraphPause(prefs.paragraphPauseMs);
+    reader.setSpeed(controller.speed);
+    rebuildRules();
+    await refreshLibrary();
+    settings.open();
+    const added = r?.history?.added ?? 0;
+    settings.say(added ? `Restored. ${added} ${added === 1 ? 'item' : 'items'} added to your library.` : 'Restored. Your settings and notes are back.');
+  } catch (e) {
+    settings.say(e?.name === 'BackupError' && e.message ? e.message : "That file isn't a Lector backup.");
+  }
+}
 
 // ---- settings ---------------------------------------------------------------------------------
 function setSpeed(v) {
@@ -418,27 +1015,26 @@ function setSpeed(v) {
   if (lastDetail) paintPosition(lastDetail);
 }
 
-function openSettings() {
-  openVoiceAndLook({
-    prefs,
-    speed: controller.speed,
-    engine,
-    voiceURI: () => currentVoice || prefs.voiceURI,
-    onVoice: (uri) => {
-      currentVoice = uri;
-      prefs = updatePrefs({ voiceURI: uri });
-      controller.setVoice(uri);
-    },
-    onSpeed: (v) => setSpeed(v),
-    onPrefs: (patch) => {
-      prefs = updatePrefs(patch);
-      applyAllPrefs();
-      if (controller.doc && view === 'reader') requestAnimationFrame(() => surface.setSentence(controller.doc.sentences[controller.index]));
-      return prefs;
-    },
-    onLicences: () => openTextView('Licences', loadLicences),
-  });
+function openSettings(from) {
+  settingsReturn = from;
+  settings.open();
+  showView('settings');
+  settings.focusBack();
 }
+function closeSettings() {
+  engine.cancel?.();
+  showView(settingsReturn === 'reader' && currentId ? 'reader' : 'library');
+}
+
+let previewing = false;
+function previewVoice(uri) {
+  const state = controller.state;
+  if (state === STATES.PLAYING || state === STATES.PREPARING) controller.pause();
+  if (controller.state === STATES.PAUSED) controller.jumpTo(controller.index); // so play starts the sentence again
+  previewing = true;
+  engine.speak('Hello. This is how I will read to you.', { voiceURI: uri, rate: controller.speed, onStart: () => {}, onBoundary: () => {} }).catch(() => {}).finally(() => { previewing = false; });
+}
+void previewing;
 
 async function loadLicences() {
   const get = async (name) => {
@@ -467,6 +1063,19 @@ function handleShared(payload) {
   lastShare = { key, at: Date.now() };
   openShared({ text: payload.text, subject: payload.subject });
 }
+
+// Launcher shortcuts and the Quick Settings tile: continue, read what was copied, open a document.
+async function handleAction(payload) {
+  const action = payload?.action;
+  if (!action) return;
+  if (action === 'continue') {
+    const items = await history.list().catch(() => []);
+    const last = [...items].sort((a, b) => b.openedAt - a.openedAt)[0];
+    if (last) openRecent(last.id);
+  } else if (action === 'read-clipboard') readClipboardAndOpen();
+  else if (action === 'open-document') pickFile();
+}
+
 async function takeShared() {
   if (!native) return;
   try {
@@ -474,24 +1083,43 @@ async function takeShared() {
   } catch {
     /* nothing was shared */
   }
+  try {
+    await handleAction(await ShareIn.takeAction());
+  } catch {
+    /* no action was asked for */
+  }
   takeFile();
+}
+
+/** Android back: sheets, then settings, focus mode, the reader, the Library's own states, then exit. */
+function goBack() {
+  if (closeTop()) return;
+  if (view === 'settings') return closeSettings();
+  if (view === 'reader') {
+    if (reader.focus) return reader.setFocus(false);
+    return showHome();
+  }
+  if (library.handleBack()) return;
+  App.exitApp();
 }
 
 if (native) {
   quiet(() => ShareIn.addListener('shared', takeShared));
+  quiet(() => ShareIn.addListener('action', takeShared));
   quiet(() => FileIn.addListener('file', (f) => handleFile(f)));
   quiet(() => App.addListener('resume', takeShared));
-  quiet(() => App.addListener('backButton', () => {
-    if (hasSheet()) return void closeTop();
-    if (view === 'reader') return showHome();
-    App.exitApp();
-  }));
+  quiet(() => App.addListener('backButton', goBack));
 }
 quiet(() => App.addListener('pause', () => flushPosition()));
 window.addEventListener('pagehide', flushPosition);
 
-showView('home');
-refreshHome();
+showView('library');
+refreshLibrary();
+books.isConnected().then((on) => {
+  booksConnected = on;
+  library.setBooksConnected(on);
+  settings.refreshBooks();
+}).catch(() => {});
 takeShared();
 
 // A small hook for screenshots and manual testing in a desktop browser only.
@@ -501,13 +1129,18 @@ if (!native) {
     surface,
     history,
     open: (text, o = {}) => startReading({ kind: 'text', title: o.title ?? text.split('\n')[0].slice(0, 60), source: o.source ?? '', blocks: blocksFromText(text), position: o.position ?? 0, autoplay: o.autoplay ?? false }),
+    openBlocks: (blocks, o = {}) => startReading({ kind: o.kind ?? 'document', title: o.title ?? 'Untitled', source: o.source ?? '', blocks, notes: o.notes ?? null, position: o.position ?? 0, autoplay: false, cover: o.cover ?? '' }),
     openUrlResult: (o) => startReading({ kind: 'url', ...o, autoplay: false }),
     showHome,
-    refreshHome,
-    openSettings,
+    refreshHome: refreshLibrary,
+    openSettings: () => openSettings('library'),
     fakeVoices: (list) => { engine.voices = async () => list; },
-    setPrefs: (p) => { prefs = updatePrefs(p); applyAllPrefs(); },
+    setPrefs: (p) => applyPrefsPatch(p),
     shared: openShared,
     openFile: (bytes, name, mime = '') => openDocumentBytes({ bytes, name, mime }),
+    action: handleAction,
+    goBack,
+    progressOf,
+    setBooksConnected: (on) => { booksConnected = on; library.setBooksConnected(on); },
   };
 }

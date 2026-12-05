@@ -6,4 +6,12 @@
     <string name="custom_url_scheme">io.github.robertwalterj.lector</string>
     <string name="share_label">Read in Lector</string>
     <string name="open_label">Lector</string>
+    <string name="read_aloud_label">Read aloud</string>
+    <string name="tile_label">Read what I copied</string>
+    <string name="shortcut_continue_short">Continue reading</string>
+    <string name="shortcut_continue_long">Continue reading where I stopped</string>
+    <string name="shortcut_clipboard_short">Read what I copied</string>
+    <string name="shortcut_clipboard_long">Read the text I just copied</string>
+    <string name="shortcut_open_short">Open a document</string>
+    <string name="shortcut_open_long">Open a document to read aloud</string>
 </resources>

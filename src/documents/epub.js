@@ -9,6 +9,11 @@ import { all, first, kids, parseXml, utf8 } from './zip.js';
 // Font obfuscation is not DRM: books ship with it for their own fonts.
 const FONT_ALGOS = /^(http:\/\/www\.idpf\.org\/2008\/embedding|http:\/\/ns\.adobe\.com\/pdf\/enc#RC)$/;
 
+// Files that only rights-managed books carry: Adobe ADEPT, Readium LCP, Apple FairPlay.
+const DRM_MARKERS = ['META-INF/rights.xml', 'META-INF/license.lcpl', 'META-INF/sinf.xml'];
+
+// Lector only ever reads a copy of the bytes it is given. It never writes to the original file,
+// never contacts a rights server and never tries to decrypt anything.
 export function isDrm(files) {
   const raw = files['META-INF/encryption.xml'];
   if (!raw) return false;
@@ -22,6 +27,18 @@ export function isDrm(files) {
     const m = all(d, 'EncryptionMethod')[0];
     return !FONT_ALGOS.test(m?.getAttribute('Algorithm') ?? '');
   });
+}
+
+/** Encrypted bytes decode to replacement and control characters, never to markup. */
+function looksEncrypted(text) {
+  const sample = text.slice(0, 4000);
+  if (!sample.length) return false;
+  let bad = 0;
+  for (const ch of sample) {
+    const c = ch.charCodeAt(0);
+    if (c === 0xfffd || (c < 32 && c !== 9 && c !== 10 && c !== 13)) bad += 1;
+  }
+  return bad / sample.length > 0.05;
 }
 
 function resolve(baseDir, href) {
@@ -65,6 +82,7 @@ export function readEpub(files) {
   const spine = kids(first(opf, 'spine') ?? opf, 'itemref');
 
   const blocks = [];
+  let encrypted = 0;
   let chars = 0;
   let truncated = false;
   for (const ref of spine) {
@@ -79,9 +97,14 @@ export function readEpub(files) {
       truncated = true;
       break;
     }
+    const text = utf8(file);
+    if (looksEncrypted(text)) {
+      encrypted += 1;
+      continue;
+    }
     let res;
     try {
-      res = extractBlocks(parseChapter(utf8(file)).body, { maxChars: remaining });
+      res = extractBlocks(parseChapter(text).body, { maxChars: remaining });
     } catch {
       continue; // one broken chapter should not lose the book
     }
@@ -94,5 +117,8 @@ export function readEpub(files) {
       break;
     }
   }
+  // A rights file plus no readable text means the chapters are encrypted in a way encryption.xml
+  // did not declare (Adobe, Readium LCP, Apple, Kobo). Say so plainly rather than "unreadable".
+  if (!blocks.length && (encrypted || DRM_MARKERS.some((f) => files[f]))) throw new DocumentError('drm');
   return { title: dc('title'), author: dc('creator'), blocks, truncated };
 }

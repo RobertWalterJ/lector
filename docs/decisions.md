@@ -258,3 +258,33 @@ Robert: "I need a way to parse and read documents and web pages", then "academic
 - **EPUB** (DRM-free; font obfuscation allowed, real DRM refused with an explanation), **DOCX**, **text and Markdown**.
 - **Ways in:** "Open a document" on Home, Share or "Open with" from other apps (`FileInPlugin`, private cache copy deleted after reading), and PDF links shared from Chrome.
 - **Not yet:** scanned PDFs (CitySteps has on-phone OCR that can be ported), tuning on Robert's real PDFs, PDF.js in the WebView worker untested on the phone.
+
+---
+
+# Google Play Books, and Android tie-ins (2026-12-05, version 0.4)
+
+## Google Play Books connection
+
+- **Why:** Robert asked to read his Play Books library in Lector.
+- **What it adds to the network:** one more kind of call, made only after he taps "Connect Google Play Books": the Google Books API (`www.googleapis.com/books/v1`, his own shelves and volumes) and the download links it returns. The sign-in screen is Google's own, through Google Identity Services. Nothing goes through a server of ours, there is no proxy and no analytics, and the access token is kept in memory only. Disconnecting forgets the connection.
+- **Scope asked for:** one, `https://www.googleapis.com/auth/books`. There is no client secret anywhere in the app: Google recognizes it by package name and the SHA-1 of its signing key.
+- **DRM:** books bought from Google are locked by the publisher. Lector lists them with a lock and an "Open in Play Books" link, and never tries to download or decrypt them. Free books and books Robert uploaded himself (DRM-free) download as EPUB or PDF and are read like any other document.
+- **Setup is Robert's, in his own Google Cloud project:** the Books API switched on, the consent screen left in testing with his account as the test user, and an Android OAuth client for the package and key. Until that is done the button explains that sign-in is not set up.
+
+## Android tie-ins
+
+- **Selection menu:** "Read aloud" appears when text is selected in any app (`ACTION_PROCESS_TEXT`, through an activity alias). It arrives as shared text with `source: 'selection'`, held in memory until the app takes it.
+- **Launcher shortcuts:** Continue reading, Read what I copied, Open a document (static shortcuts).
+- **Quick Settings tile:** "Read what I copied". The tile only opens Lector with an action. Android blocks clipboard reads from the background, so the app reads the clipboard itself once it is in front (`@capacitor/clipboard`).
+- **Releases for Obtainium:** each push to `main` publishes a GitHub Release (`build-<run number>`) with the APK attached, so Obtainium can follow the repository. The repository is private, so Obtainium needs a GitHub token.
+
+## Rights-managed books: look, never touch (December 2026)
+
+Robert asked that Lector never disturb a protected book or lock him out of one that opens elsewhere. The rules:
+
+- **Read a copy, never the original.** A shared or opened file is copied into the app's private cache, read, then the copy is deleted. Lector never writes to, moves or renames the user's file.
+- **No rights servers, no decryption.** Lector never fetches an Adobe rights token (`acsTokenLink`), an `.acsm` file, a Readium LCP licence or anything like them, and never tries to decrypt. Fetching a token can use up a publisher's device or download allowance, so a Google volume with any rights token is listed as locked even if a download link is also present.
+- **Google library is read-only.** The Books API client makes GET requests only, so it cannot add, move, remove or change anything in the library, or touch Play Books' own reading positions. The access token is sent only to https Google hosts.
+- **Detect protection precisely.** EPUB: encrypted content in `encryption.xml` other than font obfuscation, or a rights file (`rights.xml`, `license.lcpl`, `sinf.xml`) or chapters that decode as noise with no readable text. A DRM-free book that merely carries a rights file still opens. PDF: a security handler PDF.js cannot open (Adobe ADEPT and similar) is reported as protected, not broken; a PDF with only an owner password (print or copy limits) still reads.
+- **Say so kindly.** The message explains the book is protected by its publisher and still opens in the app it came from.
+- **Never the default.** Lector offers itself in Android's "Open with" list; it never asks to become the default app for EPUB or PDF.
