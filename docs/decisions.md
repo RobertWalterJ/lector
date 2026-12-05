@@ -236,3 +236,16 @@ Robert chose **Lector** over the working name OpenRead, to match his other app n
 # Tests need Node 24 or newer (2026-12-05)
 
 Node 22 fails 21 pronunciation-pack tests: it does not support regular-expression modifiers such as `(?-i:...)`, which the case-sensitive rules use. Chrome (125 and later) and the Android WebView support them, so the extension and the app are unaffected. Run the checks with Node 24 (`npx -p node@24 -- npm run verify` if the installed Node is older).
+
+---
+
+# Android app, phase 1 (2026-12-05)
+
+Built per `mobile/design/android-handoff.md`, with the look in `mobile/design/bloom-notes.md`.
+
+- **Shape: one shared core, a Capacitor shell.** `src/` stays where it is and is the shared core; the Android web layer in `mobile/web/` imports from it (document model, sentence splitter, controller, reading surface, pronunciation, extractor, prefs validator). No files were moved, so every extension test and build path is unchanged.
+- **Way in:** Android's Share menu ("Read in Lector", `ACTION_SEND text/plain`) through a small native plugin (`ShareInPlugin.java`, in memory only), and a paste box. A shared link is fetched natively (CapacitorHttp, no proxy), parsed with DOMParser (no scripts run), neutralised and read with Readability, the same pipeline as the extension's extractor.
+- **Basic voice:** the phone's own text-to-speech through `@capacitor-community/text-to-speech`, offline voices only. Android reports word ranges (onRangeStart), so the word underline works. Android has no pause, so pause stops and resume starts again from the last word reached.
+- **Recent items (Robert's call):** up to 30, each kept 30 days after it was last opened, with a clear button. Unlike the extension, the text is stored with the item (IndexedDB, on the phone) so it reopens without fetching again. Android cloud backup and device transfer are switched off, so none of it leaves the phone.
+- **Not yet:** Natural voices (phase 2), screen-off listening and lock-screen controls (phase 2; CitySteps Reader measured on the S23 FE that one long audio file survives the lock screen and a chain of short ones does not), a Content Security Policy for the WebView (needs testing on the phone).
+- **Build:** GitHub Actions builds a debug APK on every push, signed with a fixed debug key kept in the private repository so each build installs over the last.
