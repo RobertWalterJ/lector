@@ -1,0 +1,1020 @@
+OPENREAD TTS (working name)
+Specification and Build Brief, Version 6
+Private, on-device read-aloud for Chrome. Free and open source.
+
+Version 6 prepares the product for public release on the Chrome Web
+Store as free, open-source software (GPL-3.0). It states current
+decisions only. History is in OpenRead-TTS-Changelog.txt; QA findings
+are in OpenRead-TTS-QA-Report.txt.
+
+The coding agent needs two files: this one, and
+OpenRead-TTS-UX-UI-Spec.txt, which governs every screen, component,
+state and word of interface text. Where the two overlap, this file
+governs behaviour and security; the UX/UI file governs presentation.
+
+Conventions
+  [VERIFY]  A fact to confirm, with evidence recorded in
+            docs/decisions.md, before code depends on it. A question,
+            not a requirement.
+  SPIKE     A short technical test whose result decides a design choice.
+
+======================================================================
+1. PURPOSE AND INVARIANTS
+======================================================================
+
+A simple, no-nonsense reading tool for dyslexic readers and anyone
+who reads better by listening. It reads webpages, selected text and
+PDFs aloud in a natural voice, with the text shown in a clean,
+adjustable reader view. It was built first for a dyslexic
+professional's own daily work, and is released publicly so that
+others can use it.
+
+Design target: long, dense professional and academic text (reports,
+by-laws, legal decisions, research papers, email, long articles).
+If the tool handles those well, it handles everything else.
+
+1.1 Invariants (these override everything else in this document)
+
+  Privacy
+    No page text, selected text, PDF text, or data derived from the
+    user's reading ever leaves the machine. No accounts, analytics or
+    telemetry.
+
+  Network
+    The only network activity permitted is:
+      (a) the one-time, version-pinned, hash-verified download of voice
+          model files from a fixed allowlist of hosts;
+      (b) user-initiated fetches of a PDF from the current tab.
+    Nothing else may open a network connection.
+
+  Behaviour
+    The tool never generates text. It does not summarize, paraphrase,
+    translate, rewrite or answer. Its only transformation is
+    pronunciation substitution (5.4), which affects the audio only.
+
+  Completeness
+    The tool never silently skips text. If something cannot be read
+    (scanned page, over-long chunk, truncated extraction, content the
+    extractor could not reach), the user is told plainly.
+
+  "No AI" means no generative or instruction-following model. The
+  speech engine is a neural text-to-speech model; it is the only model
+  in the product.
+
+1.2 Design principles
+  - Touches a webpage only when the user asks (click, hotkey,
+    right-click).
+  - Small, auditable codebase with as few dependencies as possible.
+  - Usable on any computer where the user's Chrome profile is signed in.
+  - Reading comfort settings follow the evidence (section 6): spacing
+    and line length matter more than special fonts.
+  - Works for everyone out of the box: the built-in Basic voice needs
+    no download and runs on any hardware; the Natural voice is an
+    opt-in upgrade.
+  - The product name is not hard-coded. It lives in constants.js and
+    the i18n message files, so renaming costs one edit.
+
+======================================================================
+2. KEY DECISIONS
+======================================================================
+
+2.1 Reader view lives in the Chrome Side Panel, as a global panel
+    Extracted text is shown and highlighted in the Side Panel, not in
+    the webpage.
+    The panel is registered as a global (window-level) panel via the
+    manifest default_path, not as a per-tab panel. A per-tab panel
+    closes when the user switches tabs, which would stop reading and
+    unload the voice model. A global panel stays open across tab
+    switches; the panel header shows the title of the document being
+    read so it is clear what is playing.
+    Panel lifecycle is tracked with chrome.sidePanel.onOpened (Chrome
+    141+) and onClosed (Chrome 142+). There is no isOpen(); these
+    events are the source of truth.
+
+2.2 Speech engine host (provisional; confirmed by SPIKE A)
+    Default: a dedicated Web Worker spawned by the Side Panel page.
+      - No audio inactivity timer applies.
+      - The model unloads when the panel closes and reloads on next
+        use. SPIKE A measures the cost.
+    Alternative: an offscreen document created with the WORKERS reason
+    (only AUDIO_PLAYBACK offscreen documents close after 30 seconds
+    without audio). Used only if SPIKE A shows panel reloads are
+    unacceptable.
+    The model loads lazily on first play, never on panel open.
+    The engine never runs in the service worker.
+
+2.3 Engine abstraction
+    All speech goes through one interface so engines can be swapped
+    without touching the reader:
+
+      SpeechEngine
+        id, label
+        load(onProgress) / unload()
+        maxInputUnits            limit per chunk, in the engine's units
+        countUnits(text)         tokens or characters, engine-specific
+        synthesize(text, {voice, speed})
+          -> { pcm: Float32Array, sampleRate,
+               wordTimings?: [{ wordIndex, startSec, endSec }] }
+        voices()
+
+    The system-voice engine is the exception: the browser plays audio
+    itself, so it implements speak/pause/cancel instead of returning
+    PCM, and reports progress through boundary events. The playback
+    controller hides this difference from the reader.
+
+    Engines:
+      SystemVoiceEngine  Web Speech API, localService voices only.
+                         Phase 1. Always available as fallback.
+      KokoroEngine       Kokoro-82M via kokoro-js. Phase 2 default.
+      SupertonicEngine   Candidate, evaluated in SPIKE D (see 2.6).
+
+2.4 Minimal permissions
+    activeTab, scripting, sidePanel, storage, contextMenus.
+    No host_permissions. No tabs, history, cookies or webRequest.
+    Expected result: no permission warnings at install. [VERIFY at
+    Phase 4, including the effect of unlimitedStorage if adopted]
+
+2.5 All code is packaged; nothing executes from a remote URL
+    - The voice libraries default to loading WebAssembly runtime files
+      from a public CDN. They must load packaged files via
+      chrome.runtime.getURL(). Record the configuration and library
+      version in docs/packaging.md.
+    - Workers (TTS worker, pdf.js worker) are packaged files, never
+      Blob URLs.
+    - The injected page script (extractor) is one self-contained IIFE
+      bundle with no import statements; chrome.scripting.executeScript
+      cannot resolve module imports in a web page.
+    - Node-only dependencies pulled in by the voice library
+      (onnxruntime-node, sharp and its native platform packages) are
+      excluded from the extension bundle.
+
+2.6 Voice engine choice
+    Default: Kokoro-82M (Apache 2.0 weights) via kokoro-js 1.2.1
+    (latest published version at time of writing).
+    Model: onnx-community/Kokoro-82M-v1.0-ONNX, pinned to a commit.
+    Candidate for word timings: the same model's timestamped export,
+    onnx-community/Kokoro-82M-v1.0-ONNX-timestamped (Apache 2.0),
+    which adds a duration output usable for word-level highlighting.
+    kokoro-js does not expose timings, so using it needs custom
+    inference code. SPIKE D decides feasibility.
+    Candidate alternative engine: Supertonic 3 (about 99M parameters,
+    ONNX, official browser example).
+      For: no phonemizer (character-level input, so no GPL espeak-ng
+      component); much faster synthesis in published benchmarks.
+      Against: OpenRAIL-M weights licence (use-based restrictions
+      that must be passed on to users, with a licence notice;
+      compatibility with distributing alongside GPL code to be
+      confirmed [VERIFY]); the official repository was archived in
+      September 2026, so expect no upstream fixes; character-level
+      input makes the pronunciation dictionary more important.
+    SPIKE D compares voice quality on real planning documents, speed,
+    memory and download size, and records the decision. The model
+    cache format and hashes are fixed only after this decision.
+
+2.7 Model and voice data: pinned, verified, cached
+    - Download host: Hugging Face, pinned to a specific commit. The
+      extension has no host permissions, so the download host must
+      serve CORS headers; Hugging Face does [VERIFY in SPIKE B].
+      A copy of each pinned file is also attached to the project's
+      GitHub release as a public, verifiable archive, but the
+      extension does not download from GitHub: release assets may not
+      serve CORS headers, and adding a GitHub host permission would
+      trigger an install warning.
+    - Precision (dtype) per backend is chosen deliberately and recorded
+      in constants.js. Reported sizes for Kokoro: q8 about 92 MB (WASM
+      default); fp32 about 325 MB (WebGPU recommended). [VERIFY]
+    - Voice data: in the browser, kokoro-js fetches voice files from
+      Hugging Face at runtime. Decide in SPIKE B: package the voices
+      locally, or add the voice host to the allowlist and verify those
+      files by hash.
+    - SHA-256 hashes of every downloaded file live in constants.js.
+      Verify at download. Store a verification record (commit, hash,
+      byte length); check it on each load; re-hash if missing or
+      inconsistent.
+    - On mismatch: delete, show an error, never load unverified bytes.
+    - Cache keyed by engine and commit hash.
+    - Storage persistence: decide in SPIKE B between
+      navigator.storage.persist() and declaring unlimitedStorage.
+      Check space before download; tell the user plainly if the model
+      cannot be stored.
+    - Offline with an evicted cache: "Voice needs to be re-downloaded;
+      using system voice until then." Never hang.
+    - Interrupted download: retry state, never hang.
+
+2.8 System voices first, local only
+    Phase 1 uses the Web Speech API, filtered to voices with
+    localService = true, because some Chrome voices send text to
+    Google's servers. Speech must still work with the network
+    disconnected (section 8).
+
+2.9 Highlighting
+    Sentence highlighting always. Word highlighting when the active
+    engine supplies word timings (system voices via boundary events
+    where reliable; Kokoro timestamped model if SPIKE D succeeds).
+    Word highlighting is a user preference, default on when available.
+    No estimated or guessed word timings: if timings are unavailable,
+    only the sentence is highlighted.
+
+2.10 Distribution and sync
+    Chrome Web Store, public listing. Before public launch, a private
+    beta as an Unlisted item shared by link with a small group of
+    testers (Phase 4); then switch visibility to Public (Phase 5).
+    Updates use the Web Store's staged (percentage) rollout.
+    Chrome syncs extensions installed from the Chrome Web Store to the
+    user's other sync-enabled devices; unpacked developer installs do
+    not sync. Confirm on a second computer during the beta.
+    Settings and the pronunciation dictionary sync via
+    chrome.storage.sync. The voice model downloads once per computer.
+    Required for publishing: privacy policy at a reachable URL; Web
+    Store data-use disclosure.
+
+2.11 Minimum Chrome version
+    minimum_chrome_version: 142 (Side Panel onClosed event). Raise only
+    if a spike proves a later version is needed.
+
+2.12 Licence and source code
+    - Extension code: GPL-3.0-or-later. Required because the Kokoro
+      text front end embeds GPL-licensed espeak-ng, and chosen anyway:
+      a privacy tool whose code anyone can read earns more trust than
+      one that asks to be taken on faith.
+    - Copyright held by the author. LICENSE file at the repository
+      root; a short licence header in each source file.
+    - THIRD_PARTY_NOTICES.txt lists every bundled or downloaded
+      component with its licence and copyright notice (Kokoro weights
+      Apache-2.0, espeak-ng GPL-3.0, phonemizer, Transformers.js
+      Apache-2.0, ONNX Runtime MIT, pdf.js Apache-2.0, Readability
+      Apache-2.0, fonts SIL OFL, icons ISC, and any engine adopted in
+      SPIKE D). The file ships inside the extension and is shown on
+      the About screen.
+    - Every published package corresponds to a tagged commit in the
+      public repository, and the README explains how to build it.
+    - Governance: a personal project, openly published, not a
+      community project. Bug reports and suggestions are welcome
+      through the issue tracker. Code contributions are by invitation
+      only; any accepted contribution requires a Developer
+      Certificate of Origin sign-off. CONTRIBUTING.md says this
+      plainly.
+    - Name: the GPL covers the code, not the name. README and
+      CONTRIBUTING state that forks must use a different name and
+      icon, so that copies cannot pass themselves off as this
+      extension.
+    - Repository visibility: developed in a private repository; made
+      public at the first Web Store release, with full history.
+
+2.13 Public audience
+    - Hardware: must work on low-end laptops and school Chromebooks
+      with no WebGPU and limited storage. On first use of the Natural
+      voice, a capability check (WebGPU, available storage, device
+      memory where reported) recommends a precision and shows the
+      download size before anything downloads. If the device is
+      unsuitable, the Basic voice remains fully supported.
+    - Platforms: Windows, macOS, Linux and ChromeOS. ChromeOS fixtures
+      included in testing.
+    - Language: English for version 1. All interface text goes through
+      chrome.i18n message files from the first line of code, so other
+      languages can be added later without refactoring.
+    - Claims: the extension is described as a reading aid. It never
+      claims to treat, improve or diagnose dyslexia or any condition.
+    - No accounts, no sign-in, no payments, no advertising.
+
+======================================================================
+3. SCOPE
+======================================================================
+
+In scope (version 1)
+  - Read the main article of the current webpage
+  - Read selected text, on any page
+  - Read from here: start reading the page at the start of the
+    current selection
+  - Read text-based PDFs (web and local)
+  - Natural on-device voice, with local system voices as fallback
+  - Side Panel reader with sentence highlighting, and word
+    highlighting where the engine supports it
+  - Play, pause, skip sentence forward/back, repeat current sentence,
+    click a sentence to jump, jump to heading
+  - Speed 0.75x to 2.0x
+  - Reading preferences (section 6)
+  - Abbreviation handling and pronunciation dictionary (5.4), with
+    plain-text import/export
+  - Resume reading position (Phase 3)
+  - Welcome page on install, with a short try-it-now sample
+  - Pronunciation packs: a general starter set on by default; an
+    optional "Ontario planning and legal" pack
+  - Copy diagnostic report (5.7)
+  - About screen with version, licences and source code link
+  - Interface features defined in the UX/UI spec: auto-start on open,
+    time left, tappable progress line, back-to-reading pill, outline,
+    in-context pronunciation fixing, display presets with live
+    preview
+
+Out of scope (version 1)
+  - Scanned PDFs / OCR
+  - Saving or exporting audio
+  - Mobile (section 11)
+  - Any summarization, translation or rewriting
+  - Reading canvas-rendered editors (for example Google Docs) beyond
+    selected text; see 5.1
+
+======================================================================
+4. ARCHITECTURE
+======================================================================
+
+  Service worker (service-worker.js)
+    - Handles hotkeys, toolbar click and right-click menus
+    - Calls chrome.sidePanel.open({ windowId }) synchronously inside
+      the gesture handler, before any await
+    - Injects the extractor on demand; starts PDF jobs
+    - Tracks panel state from onOpened / onClosed
+    - Validates every incoming message
+    - Does no long work. Long work runs in the panel or TTS worker.
+    - Holds no page text beyond passing it to the panel
+
+  Extractor (extractor.bundle.js; IIFE; injected only on user action)
+    - Runs Readability on a clone of the page
+    - Before parsing, removes scripts, event-handler attributes and
+      resource-loading elements (img, iframe, video, audio, link) from
+      the clone
+    - Converts output to JSON blocks:
+        { id: number,
+          type: "heading" | "paragraph" | "listItem" | "quote" |
+                "tableRow",
+          level: number (headings only),
+          text: string }
+    - Read-from-here: if the user has a selection, also returns an
+      anchor (the first 80 characters of the selection); the panel
+      matches it to a block id. There is no persistent content
+      script, so the position of a right-click without a selection is
+      unknown: with no selection, reading starts at the top and the
+      panel says so
+    - textContent only. No HTML leaves the page. Never fetches.
+    - Fallbacks: selected text, then visible body text
+    - Reports what was found ("142 paragraphs found")
+
+  Side Panel (sidepanel.html / sidepanel.js)
+    - Renders blocks with createElement and textContent only
+    - Sentence splitting, highlighting, controls, preferences
+    - Hosts the playback controller and TTS worker (per 2.2)
+    - Plays PCM via Web Audio; drives system voices via Web Speech
+    - Keyboard input guarded (5.5)
+
+  Playback controller (in the panel)
+    - Owns the queue of sentence chunks and current position
+    - Calls the active SpeechEngine; buffers ahead
+    - Emits position events (block id, sentence index, word index) to
+      the highlighter
+    - Falls back to SystemVoiceEngine if the neural engine fails to
+      load, and says so
+
+  TTS worker (tts-worker.js)
+    - Hosts the neural engine; loads packaged runtime files
+    - WebGPU if available, otherwise WASM
+    - Multi-threaded WASM requires cross-origin isolation, set through
+      the cross_origin_embedder_policy and cross_origin_opener_policy
+      manifest keys. Without it the engine runs single-threaded. SPIKE
+      A measures whether isolation is worth enabling.
+    - Returns PCM (and word timings if available), transferred, not
+      copied
+
+  PDF module (pdf.js, packaged with its worker)
+    - Byte sources, each proven in SPIKE C: http(s) tab URL via
+      activeTab; file picker in the panel; file:// URL (needs "Allow
+      access to file URLs"); blob: and data: URLs; Chrome's built-in
+      viewer URL
+    - Extracts text page by page using position data; removes repeated
+      headers, footers and page numbers
+    - Returns the same JSON block format as the extractor
+    - Fails visibly if the tab navigates or closes mid-parse
+
+  constants.js
+    - Single source for: minimum Chrome version, engine ids, model
+      commits, file hashes, dtype per backend, allowlisted hosts,
+      action names, file names, size and chunk limits, typography
+      defaults. No value is written twice.
+
+  Data flow
+    User gesture -> service worker -> extractor or PDF job -> JSON
+    blocks -> Side Panel -> sentence chunks -> playback controller ->
+    engine -> audio, with sentence (and word) highlighting.
+    Failure at any stage -> visible error with retry, keeping text
+    already extracted.
+
+======================================================================
+5. FUNCTIONAL REQUIREMENTS
+======================================================================
+
+5.1 Extraction
+  - Readability on document.cloneNode(true), clone neutralised first
+  - Readability output parsed with DOMParser inside the extractor and
+    walked to produce blocks
+  - Tables: one "tableRow" block per row, cells separated by commas,
+    visibly marked as a table row
+  - Strip zero-width characters, soft hyphens and bidirectional
+    control characters
+  - Size cap (for example 2 MB of text); if exceeded, tell the user
+    and say where reading stops
+  - Rendering budget: a large document must not relayout the whole
+    reader on each sentence or word change. Use the CSS Custom
+    Highlight API (or a single overlay) for highlighting, and list
+    virtualisation for very long documents. Test with a
+    50,000-paragraph fixture before Phase 1 is done.
+  - Known limits, stated to the user rather than hidden:
+      - Pages that load more content on scroll may be incomplete
+      - Web email (for example Outlook on the web): reading a message
+        uses selection or Read from here, because Readability may pick
+        the wrong region of a mail client
+      - Canvas-rendered editors (for example Google Docs) expose no
+        page text; selected text via the right-click menu is the only
+        route [VERIFY whether selectionText is populated there]
+
+5.2 PDFs
+  - Chrome's built-in PDF viewer cannot be scripted; detect PDF tabs
+    by URL or content type and parse with the packaged pdf.js
+  - Selected text in the built-in viewer: the right-click "Read
+    selection aloud" item uses the menu's selectionText, so short
+    passages can be read without parsing the file [VERIFY in the
+    built-in viewer]
+  - "Open PDF" button in the panel (needs no URL access)
+  - file:// PDFs: one-time instruction if access is off
+  - Encrypted PDFs: prompt for the password; a cancelled prompt is not
+    an error
+  - No text layer: "This PDF is a scanned image and has no text to
+    read"
+  - Hardening: pin pdfjs-dist to an exact version at or above 4.2.67
+    (the release that removed eval use after CVE-2024-4367). Never
+    enable pdf.js scripting (enableScripting stays false) and never
+    load its sandbox module. If the pinned version still exposes
+    isEvalSupported, set it to false. Re-check on every upgrade.
+
+5.3 Chunking and playback
+  - Sentence splitting with Intl.Segmenter, then the abbreviation
+    merge pass (5.4)
+  - Each engine declares maxInputUnits and countUnits(). For Kokoro the
+    limit is about 510 tokens, and kokoro-js silently drops text beyond
+    its limit. Therefore, for every engine:
+      - count units for every chunk before synthesis;
+      - if a chunk is too long, split at semicolons, then colons, then
+        commas, then hard-split at the limit;
+      - never send a chunk that exceeds the limit.
+    Calibrate a characters-per-unit threshold on real documents and
+    store it in constants.js. Prefer whole sentences where they fit:
+    splitting at commas adds audible pauses.
+  - Buffer ahead 2 to 3 chunks; release the buffer when the panel is
+    hidden
+  - Speed: engine speed parameter where available, otherwise
+    playbackRate with pitch preserved
+  - Short pause before headings and between paragraphs (configurable,
+    default about 300 ms) so structure is audible
+  - Skip by sentence; repeat current sentence; click a sentence to
+    start there; jump to heading
+  - Pause keeps the buffer; stop clears it
+  - If the neural engine fails mid-document, continue with the system
+    voice from the same sentence and say so
+
+5.4 Abbreviations and pronunciation
+  - Abbreviations that must not end a sentence are a data table with
+    one test fixture per entry: s., ss., O. Reg., No., Nos., e.g.,
+    i.e., etc., approx., St., Ave., Rd., Dr., Mr., Ms., Inc., Ltd.,
+    Fig., p., pp. Single-letter entries (s., p.) can legitimately end
+    a sentence; the fixtures decide.
+  - Applied as a merge pass on Intl.Segmenter's output.
+  - Pronunciation dictionary, user-editable, audio only, organised
+    as packs plus the user's own entries. The user's entries always
+    win over pack entries.
+      General pack (on by default), for example:
+        e.g.       -> for example
+        i.e.       -> that is
+        etc.       -> et cetera
+        approx.    -> approximately
+        Fig.       -> Figure
+      Ontario planning and legal pack (off by default), for example:
+        s. 34      -> section 34
+        ss. 34-36  -> sections 34 to 36
+        O. Reg.    -> Ontario Regulation
+        OLT        -> O L T
+        ZBA        -> Z B A
+        OPA        -> O P A
+        OPA's      -> O P A's
+    Packs are packaged JSON files reviewed like code; they never
+    download at runtime. More packs can be added in later releases.
+  - Order of operations: sentence boundaries are computed once from
+    the displayed text. Substitution happens per chunk at synthesis
+    time. Highlighting is tied to block, sentence and word indices of
+    the displayed text, never to the substituted text. When word
+    timings come from substituted audio, map them back to displayed
+    words through the substitution record; if a mapping is ambiguous,
+    highlight the whole substituted span.
+  - Matching: case-insensitive, word-boundary aware, longest match
+    first, defined order when entries overlap.
+  - Stored in chrome.storage.sync (about 100 KB total, 8 KB per item).
+    Split across items if needed; validate on save; warn before the
+    limit; never drop entries silently.
+  - Import and export as a plain text file, one entry per line
+    ("written -> spoken"), so the dictionary can be backed up and
+    shared. Import is untrusted input: cap file size (for example
+    100 KB), parse as plain text only, validate each line, show a
+    preview of entries to be added, and never execute or render
+    imported content as HTML.
+
+5.5 Controls and hotkeys
+  Chrome allows four commands with default shortcuts. Avoid Alt+Left/
+  Right (browser Back/Forward on Windows).
+    Alt+Shift+R        Open reader and read this page
+    Alt+Shift+S        Read selected text
+    Alt+Shift+P        Play / pause
+    Alt+Shift+Period   Skip forward one sentence
+  Further commands are declared without default keys so they can be
+  assigned at chrome://extensions/shortcuts: skip back, repeat
+  sentence, read from here, slower, faster.
+  Inside the panel: Space = play/pause; Left/Right = previous/next
+  sentence; R = repeat sentence; H / Shift+H = next/previous heading
+  (the screen-reader convention). Up/Down, Page Up/Down stay as normal
+  scrolling. These keys are ignored when focus is in an input,
+  textarea or editable field, and Space is left to its normal job
+  when a button or other control has focus.
+  Right-click menu: "Read selection aloud" and "Read from here"
+  (both shown only when text is selected), and "Read this page
+  aloud".
+  All controls have visible focus states and accessible labels.
+
+5.6 Resume reading position (Phase 3)
+  - Stores document URL (or PDF file name and size), block id and
+    sentence index in chrome.storage.local, which stays on this
+    computer and does not sync. Never stores text.
+  - On reopening a known document: "Resume where you left off?"
+  - "Clear reading history" button in preferences.
+  - Positions older than 90 days are deleted automatically.
+
+5.7 Diagnostics and support
+  - No telemetry. Instead, a "Copy diagnostic report" button builds a
+    short plain-text report the user can read in full before copying:
+    extension version, Chrome version, operating system, active
+    engine, backend (WebGPU or WASM), model precision, and recent
+    error codes.
+  - The report never contains page text, selected text, PDF content,
+    URLs, document titles, reading history or dictionary entries.
+  - The About screen links to the public issue tracker and to the
+    security policy. Nothing is sent from inside the extension.
+
+======================================================================
+6. READING PREFERENCES
+======================================================================
+
+Evidence summary used for the defaults: studies have not found that
+dyslexia-specific fonts (such as OpenDyslexic or Dyslexie) improve
+reading speed or accuracy; the benefit attributed to them traces to
+their wider spacing. Increased letter and word spacing has measured
+benefits for dyslexic readers. Line length of roughly 50 to 75
+characters and line height around 1.5 are standard recommendations.
+Font choice is therefore offered as personal preference, and spacing
+gets the strong defaults.
+
+Defaults (all adjustable; stored in chrome.storage.sync)
+  - Font: Atkinson Hyperlegible Next
+    Also offered: system sans-serif, Lexend, OpenDyslexic, and
+    Verdana where installed. Bundled fonts are packaged locally
+    with their licence files; never loaded from Google Fonts.
+  - Font size: 18 px equivalent
+  - Line height: 1.5
+  - Letter spacing: 0.12 em
+  - Word spacing: 0.16 em (keep word spacing at least about three
+    times letter spacing when the user increases letter spacing)
+  - Paragraph spacing: 1.5 x font size (supports 2x or more without
+    layout breaking)
+  - Maximum line length: about 65 characters
+  - Alignment: left, never justified
+  - No italics in the reader; emphasis shown as bold
+  - Background: Paper (warm off-white) with dark ink text; also Mist,
+    Sage, Grey, White and Night. Exact values in the UX/UI spec.
+  - Highlight: sentence in the lamplight band; current word, when
+    available, underlined so it does not rely on colour alone
+  - Line focus mode: dims all but the current sentence
+  - Auto-scroll keeps the current sentence in the upper third
+  - Voice and speed (remembered per voice)
+  - Pause length between paragraphs and before headings
+Preferences survive a model re-download, engine change or version
+change.
+
+======================================================================
+7. SECURITY REQUIREMENTS
+======================================================================
+
+7.1 Manifest
+  - Manifest V3, background.service_worker
+  - minimum_chrome_version: 142
+  - permissions: activeTab, scripting, sidePanel, storage,
+    contextMenus (plus offscreen only if SPIKE A selects it; plus
+    unlimitedStorage only if SPIKE B selects it)
+  - side_panel.default_path set (global panel)
+  - No host_permissions. If PDF fetching needs more than activeTab,
+    use optional_host_permissions requested at the moment of use.
+  - No externally_connectable
+  - No web_accessible_resources unless proven necessary; if so,
+    use_dynamic_url: true
+  - CSP extension_pages:
+      "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  - Cross-origin isolation keys only if SPIKE A shows threading is
+    worth it
+
+7.2 Code rules
+  - Never innerHTML, outerHTML, insertAdjacentHTML, document.write or
+    eval
+  - Every message handler checks sender.id and the sender's context
+    (which extension page or tab), and validates message shape with a
+    shared validator. Unknown or malformed messages are dropped.
+  - One network module with the allowlist from constants.js. No other
+    code calls fetch. Injected code never fetches.
+  - Page, selection and PDF text are never stored or logged. Clear
+    queues and buffers when the panel closes or a new document loads.
+
+7.3 Supply chain
+  - Dependencies: @mozilla/readability, pdfjs-dist, kokoro-js (and its
+    dependencies). Nothing else without approval. If SPIKE D adopts
+    another engine, its packages need the same approval.
+  - Exact versions, committed lockfile, npm ci --ignore-scripts
+    (confirm nothing in the browser build needs an install script)
+  - npm audit before each release
+  - Keep the source revision and lockfile for every released package
+  - Licensing: Kokoro weights are Apache 2.0; the phonemizer embeds
+    GPL-licensed espeak-ng. Supertonic weights are OpenRAIL-M. Bundled
+    fonts carry their own licences. All are compatible with the
+    GPL-3.0 release in 2.12, subject to the Supertonic [VERIFY] in
+    section 10. Every licence is recorded in THIRD_PARTY_NOTICES.txt.
+
+7.4 Publisher and account security
+  - Publish from a dedicated Google account used for nothing else,
+    protected by a hardware security key. Never publish from the
+    everyday personal account.
+  - EU trader status: the Web Store asks publishers to declare
+    whether they are a trader; traders must display contact details
+    publicly. Decide before Phase 4 whether to publish as an
+    individual non-trader or through an entity, and which contact
+    details will be public. [VERIFY current rules]
+  - The extension, the publisher account and the listing are never
+    sold or transferred. Buying established extensions to push
+    malicious updates is a known attack pattern.
+  - Opt in to Verified CRX Uploads in the Web Store dashboard. Uploads
+    must then be signed with a private key held offline, so a
+    compromised account cannot publish a malicious update.
+  - Because Chrome syncs Web Store extensions across signed-in
+    devices, the author's own Chrome account also needs strong
+    two-factor authentication: anyone who signs in as the author can
+    install extensions on every synced computer.
+  - Keep the previous package so a broken update can be replaced fast.
+
+7.5 Open-source repository security
+  Publishing the code does not weaken the extension: its protections
+  never relied on the code being secret. The real risks of a public
+  repository are different, and each has a control:
+  - Leaked secrets. The repository contains no keys, tokens or
+    passwords, ever. The CRX signing key lives offline, never in the
+    repository or in CI. GitHub secret scanning and push protection
+    are on.
+  - Tampered source. GitHub account protected by a hardware security
+    key. Branch protection on main: no force pushes, no direct pushes,
+    changes through pull requests. Signed commits and signed release
+    tags.
+  - Malicious contributions. External pull requests are not merged
+    without line-by-line review; invitation-only contribution keeps
+    this rare. No dependency is added through a contribution without
+    the approval rule in 7.3.
+  - Compromised build pipeline. CI builds and tests only. Publishing
+    to the Web Store is a manual step: build from the signed tag,
+    sign the CRX offline, upload with Verified CRX Uploads. CI never
+    holds Web Store credentials. Third-party CI actions are pinned to
+    full commit hashes.
+  - Dependency alerts. Dependabot (or equivalent) alerts on; updates
+    reviewed, never auto-merged.
+  - Vulnerability reports. SECURITY.md gives a private reporting route
+    (GitHub private vulnerability reporting) and a response target
+    (acknowledge within 7 days). Fixes ship as a normal staged
+    release with a security note in the changelog.
+  - Impersonating forks. Covered by the naming rule in 2.12 and by
+    publishing only from the dedicated publisher account.
+
+======================================================================
+8. TEST PLAN
+======================================================================
+
+8.1 Real documents (the regression suite)
+  Fixtures of the documents this tool exists for: Ontario planning
+  and staff reports, by-laws, a tribunal decision, an email open in
+  Outlook on the web, a news article, a long blog post; webpages and
+  PDFs.
+  For each: expected block count, heading structure, first and last
+  sentences, abbreviation cases that must not split, and pronunciation
+  entries that must apply.
+  Acceptance: the author reads one real document start to finish
+  before Phase 1 is done, and again with the Natural voice before the
+  beta. Beta testers each read one document of their own choosing
+  and report problems through the diagnostic report.
+
+8.2 Completeness (release blocker)
+  - A chunk deliberately over each engine's limit: confirm it is split
+    and that spoken output matches the source word for word.
+  - Engine failure mid-document: confirm fallback resumes at the same
+    sentence and nothing is skipped.
+
+8.3 Hostile pages
+  - Script tags, img onerror and HTML entities as literal text: shown
+    and read as text, never executed
+  - Zero-width, right-to-left override and homoglyph characters
+  - One 5 MB paragraph; 50,000 small paragraphs; 10,000-level nesting
+  - Pages that mutate during extraction, or navigate/close mid-run
+  - A page with images, iframes and media: extraction causes no
+    network requests
+
+8.4 Messages
+  - Page calls window.postMessage with fake extension messages:
+    ignored
+  - Fuzz test of the message validator (wrong types, huge sizes,
+    missing or extra fields, prototype-polluting keys)
+
+8.5 PDFs
+  - Encrypted (prompts), corrupted, no text layer, very large, with
+    embedded JavaScript (text extracted; sandbox module never loaded)
+  - Sources: http(s), file picker, file://, blob:, data:, built-in
+    viewer URL; tab navigated or closed mid-parse
+  - Selection reading from the built-in viewer via right-click
+
+8.6 Network (release blocker)
+  - While the model and voices load: zero requests to any host not in
+    the allowlist, and zero requests at all once cached
+  - Offline after first run: everything works
+  - Disconnect during first download: retry state, no hang
+  - No CSP violations in normal use
+
+8.7 Bundle
+  - No onnxruntime-node, sharp or native .node binaries in the package
+  - No remote URLs in the bundle except allowlisted hosts
+
+8.8 Storage and lifecycle
+  - Cache evicted while offline; quota exhausted; panel closed
+    mid-download; Chrome restarted
+  - Tab switches during playback: reading continues, header shows the
+    source document
+  - Panel closed during playback: audio stops cleanly; state recorded
+    for resume
+
+8.9 Highlighting and accessibility
+  - Sentence highlight stays in sync through pronunciation
+    substitutions, skips, repeats and speed changes
+  - Word highlight (where available) never runs ahead of the audio by
+    more than one word
+  - All controls reachable by keyboard; visible focus; labels read
+    correctly by a screen reader
+  - Highlight is distinguishable without colour (underline present)
+
+8.10 Public-release checks
+  - Accessibility audit of every screen: automated (axe-core) plus
+    manual keyboard-only and screen-reader passes (NVDA on Windows,
+    VoiceOver on macOS, ChromeVox on ChromeOS)
+  - Low-end hardware: a low-memory laptop or Chromebook without
+    WebGPU completes a real document with the Basic voice, and with
+    the Natural voice at the recommended precision if offered
+  - Every interface string comes from the i18n message files
+  - THIRD_PARTY_NOTICES.txt present in the package and complete
+  - The published package rebuilds byte-for-byte, or with documented
+    differences only, from its tagged commit
+  - Diagnostic report contains no forbidden fields (5.7)
+
+8.11 Permissions
+  - Extension cannot read any page before user action
+  - No install-time permission warnings
+
+8.12 Adversarial review
+  - Enumerate every entry point (messages, extractor, storage, PDF
+    parsing, model loading, dictionary import) and attempt to break
+    each. Record findings and fixes in SECURITY.md.
+
+======================================================================
+9. BUILD PLAN
+======================================================================
+
+Phase 0: Foundation
+  - Repository, build tooling (Vite or esbuild), lockfile, linting
+  - Build config: extractor as IIFE bundle; Node-only packages
+    excluded
+  - manifest.json, constants.js, message validator with tests
+  - SpeechEngine interface and playback controller skeleton
+  - SECURITY.md started
+  - Private repository with LICENSE (GPL-3.0-or-later),
+    THIRD_PARTY_NOTICES.txt, SECURITY.md, CONTRIBUTING.md, branch
+    protection, secret scanning and dependency alerts
+  - i18n message files in place before any interface text is written
+  - Design tokens and component primitives from the UX/UI spec
+  - Dedicated publisher account secured; Verified CRX Uploads key
+    generated and stored offline
+
+Phase 1: Reader with system voices
+  - Global Side Panel reader, extraction, selection reading, read
+    from here
+  - Sentence splitting, abbreviation table with fixtures,
+    pronunciation dictionary with import/export
+  - SystemVoiceEngine (local voices only)
+  - Sentence highlighting via CSS Custom Highlight API; word
+    highlighting from boundary events where reliable
+  - Controls, hotkeys with input guard, right-click menus, jump to
+    heading, repeat sentence, paragraph pauses
+  - Reading preferences with evidence-based defaults and font
+    licences
+  - Interface per the UX/UI spec: transport bar, sheets, empty and
+    loading states, banners, welcome page, settings page
+  Milestone: usable daily for webpages and email selections; one real
+  document read end to end by the user.
+
+Spikes (run alongside Phase 1; all must finish before Phase 2)
+  SPIKE A  Engine host and autoplay. Panel worker vs WORKERS
+           offscreen document: time to first audio cold, after panel
+           reopen, across tab switches; peak memory; single- vs
+           multi-threaded WASM and WebGPU. Also: whether Web Audio and
+           speechSynthesis can start in a panel opened by hotkey or
+           toolbar click without a further click inside the panel
+           (autoplay policy). The UX falls back to a ready-to-play
+           state if not.
+  SPIKE B  Packaging and network. Engine, voices and pdf.js load from
+           packaged files under the real CSP with zero unexpected
+           requests. Decide voice data path, dtype, storage
+           persistence.
+  SPIKE C  PDF byte path. Prove each byte source in section 4, and
+           selection reading in the built-in viewer.
+  SPIKE D  Engine and word timings. Compare Kokoro (standard),
+           Kokoro timestamped and Supertonic 3 on: voice quality
+           reading three real planning documents (judged by the user),
+           speed, memory, download size, word-timing feasibility,
+           licence. Decide the Phase 2 engine and model variant.
+  Each answer goes in docs/decisions.md with evidence. If a spike
+  changes the architecture, update this spec before Phase 2.
+
+Phase 2: Natural voice
+  - Engine per SPIKE D, host per SPIKE A, packaging per SPIKE B
+  - Pinned, verified, cached model; first-run download screen with
+    progress and retry; system-voice fallback while downloading
+  - Unit-counted chunking, buffer-ahead playback, voice choice, speed
+  - Word highlighting if SPIKE D provides timings
+  Milestone: natural voice, works offline after first run.
+
+Phase 3: PDFs and resume
+  - pdf.js per SPIKE C, header/footer stripping, Open PDF button,
+    scanned-PDF message, password prompt
+  - Resume reading position
+  Milestone: reads planning and staff reports in PDF.
+
+Phase 4: Hardening and private beta
+  - Full test plan (section 8)
+  - Remove unused code and permissions
+  - Privacy policy, data-use disclosure, trader declaration
+  - Publish Unlisted with a signed CRX to a small group of testers,
+    including other dyslexic readers; confirm sync on a second
+    computer
+  - Fix what the beta finds
+
+Phase 5: Public launch
+  - Make the repository public with full history; tag the release
+  - Store listing per section 12; switch visibility to Public
+  - Staged rollout for every later update
+
+Phase 6 (later, separate project)
+  - Phone web app (PWA) for pasted or shared text, with its own spec
+
+======================================================================
+10. OPEN ITEMS
+======================================================================
+
+  - Exact download hosts for model and voice files, including
+    redirects (SPIKE B)
+  - Model sizes and default dtypes per backend [VERIFY]
+  - Whether unlimitedStorage shows an install warning in current
+    Chrome [VERIFY]
+  - Whether contextMenus selectionText is populated in the built-in
+    PDF viewer and in Google Docs [VERIFY]
+  - Final product name and trademark search (see section 12)
+  - Atkinson Hyperlegible Next licence and variable-font files
+  - Autoplay in a hotkey-opened panel (SPIKE A)
+  - EU trader declaration and public contact details (7.4)
+  - CORS support on the model download host (SPIKE B)
+  - Supertonic OpenRAIL-M compatibility with GPL distribution, if
+    SPIKE D favours it
+  - Whether managed work or school computers allow the extension
+    (IT policy)
+  - Whether the hotkeys clash with software in daily use
+
+======================================================================
+11. CROSS-DEVICE
+======================================================================
+
+  - Computers: see 2.10.
+  - Phone: Chrome on Android and iOS does not run extensions. Interim:
+    Android Reading Mode app; iOS Settings > Accessibility > Spoken
+    Content (Speak Screen / Speak Selection).
+
+======================================================================
+12. PUBLIC RELEASE REQUIREMENTS
+======================================================================
+
+Store listing
+  - Name: final name chosen before Phase 4 (working name until then).
+    Listing title pattern: "<Name>: Private Read Aloud".
+  - Short description states the three promises: reads every word,
+    never summarizes; runs on your device; free and open source.
+  - Screenshots of the real interface (reader, display settings,
+    welcome), described in the UX/UI spec; promotional tile.
+  - Category: Accessibility.
+  - Single-purpose statement: reads text aloud in a reader view.
+  - Permission justifications for each permission in 7.1.
+  - Remote code declaration: none.
+  - Data-use disclosure: no user data collected or transmitted.
+
+Documents published at stable URLs (the public repository's pages
+are sufficient)
+  - Privacy policy: what the extension can see, what it stores
+    locally, what it never transmits, the model download, and how to
+    delete everything (uninstall, or Clear all data in settings).
+  - Support page: how to report a problem, using the diagnostic
+    report.
+  - Security policy (SECURITY.md).
+  - Licence and third-party notices.
+  - Accessibility statement: standard targeted (WCAG 2.2 AA), known
+    gaps, how to report a barrier.
+
+Launch checklist
+  - Section 8 complete, including 8.10
+  - Beta findings resolved or documented as known issues
+  - Repository public, release tagged and signed
+  - Previous package archived for rollback
+
+======================================================================
+13. KICKOFF PROMPT FOR CLAUDE CODE
+======================================================================
+
+Copy everything between the lines into Claude Code, with this file in
+the project folder.
+
+----------------------------------------------------------------------
+You are a senior Chrome extension developer with a security focus.
+Read OpenRead-TTS-Spec-v6.txt and OpenRead-TTS-UX-UI-Spec.txt in this
+folder in full before writing any code. They are the source of truth:
+the first for behaviour and security, the second for every screen,
+component and word of interface text. Items marked [VERIFY] are
+questions to answer with evidence in docs/decisions.md, not
+requirements. If anything in the spec is wrong or unworkable, stop and
+tell me rather than working around it.
+
+Project: a private, on-device read-aloud extension for dyslexic
+readers, to be published publicly on the Chrome Web Store as
+GPL-3.0 open-source software. The product name is a working name and
+must live only in constants.js and the i18n files. Manifest V3,
+minimum Chrome 142. Section 1.1 defines
+the invariants; they override everything else.
+
+Non-negotiable rules:
+1. Permissions: activeTab, scripting, sidePanel, storage,
+   contextMenus. No host_permissions. No externally_connectable.
+2. CSP: script-src 'self' 'wasm-unsafe-eval'; object-src 'self'.
+3. Never innerHTML, outerHTML, insertAdjacentHTML, document.write or
+   eval. createElement and textContent only.
+4. Every message handler checks sender.id and sender context, and
+   validates shape with a shared validator.
+5. No code from remote URLs. Workers are packaged files, never Blob
+   URLs. The extractor is a self-contained IIFE bundle.
+6. Page and PDF text are never stored or logged.
+7. No dependencies beyond @mozilla/readability, pdfjs-dist and
+   kokoro-js without asking me. Exact versions. npm ci
+   --ignore-scripts; tell me if that breaks anything.
+8. Values live once, in constants.js.
+9. Never silently skip text.
+10. All speech goes through the SpeechEngine interface (section 2.3).
+11. All interface text comes from i18n message files; all styling
+    from the design tokens in the UX/UI spec. No hard-coded strings,
+    colours or sizes in components.
+12. No secrets in the repository, ever.
+
+Build Phase 0 and Phase 1 (section 9). Do not start Phase 2 or the
+spikes until I say so.
+
+Order of work:
+1. Propose folder structure and build tooling, plus the repository
+   files from Phase 0 (LICENSE, THIRD_PARTY_NOTICES.txt, SECURITY.md,
+   CONTRIBUTING.md); wait for my OK.
+2. manifest.json (global side panel), constants.js, message validator
+   with tests.
+3. Design tokens, i18n setup and component primitives (UX/UI spec
+   sections 4 and 5), then the SpeechEngine interface and playback
+   controller skeleton.
+4. Extractor (IIFE bundle, neutralised clone, JSON blocks with ids,
+   selection-based read-from-here anchor).
+5. Side Panel reader: rendering within the budget in 5.1, sentence
+   splitting with the abbreviation table and fixtures, CSS Custom
+   Highlight API highlighting, controls, preferences with the
+   section 6 defaults.
+6. SystemVoiceEngine (localService = true only).
+7. Hotkeys with input guard, sidePanel.open() called synchronously in
+   the gesture handler, right-click menus.
+8. Pronunciation dictionary with import/export.
+9. Welcome page and empty states per the UX/UI spec.
+10. SECURITY.md listing every entry point and its protection.
+
+After each step, explain briefly what you built and how I can test it
+by loading the unpacked extension in Chrome.
+----------------------------------------------------------------------
+
+End of document.

@@ -1,0 +1,29 @@
+{
+  "id": "general",
+  "entries": [
+    { "from": "e.g.", "to": "for example" },
+    { "from": "i.e.", "to": "that is" },
+    { "from": "etc.", "to": "et cetera" },
+    { "from": "approx.", "to": "approximately" },
+    { "from": "incl.", "to": "including" },
+    { "from": "vs.", "to": "versus" },
+    { "from": "Fig.", "to": "Figure" },
+    { "from": "Figs.", "to": "Figures" },
+    { "from": "Sched.", "to": "Schedule" },
+    { "from": "No.", "to": "number", "next": "digit" },
+    { "from": "Nos.", "to": "numbers", "next": "digit" },
+    { "from": "p.", "to": "page", "next": "digit" },
+    { "from": "pp.", "to": "pages", "next": "digit" },
+    { "from": "Inc.", "to": "Incorporated" },
+    { "from": "Ltd.", "to": "Limited" },
+    { "from": "Corp.", "to": "Corporation" },
+    { "from": "Dept.", "to": "Department" },
+    { "from": "Govt.", "to": "Government" },
+    { "from": "Ave.", "to": "Avenue" },
+    { "from": "Blvd.", "to": "Boulevard" },
+    { "from": "Rd.", "to": "Road" },
+    { "from": "Hwy.", "to": "Highway" },
+    { "from": "Pkwy.", "to": "Parkway" },
+    { "from": "Cres.", "to": "Crescent" }
+  ]
+}

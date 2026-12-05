@@ -1,0 +1,25 @@
+{
+  "name": "openread-tts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Private, on-device read-aloud for Chrome.",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "vitest run",
+    "check": "node scripts/check-bundle.mjs",
+    "smoke": "node scripts/smoke-test.mjs",
+    "verify": "npm run test && npm run build && npm run check && npm run smoke"
+  },
+  "dependencies": {
+    "@mozilla/readability": "0.6.0",
+    "onnxruntime-web": "1.22.0-dev.20250409-89f8206ba4",
+    "phonemizer": "1.2.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "jsdom": "30.1.3",
+    "vitest": "5.0.5"
+  }
+}

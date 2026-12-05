@@ -1,0 +1,551 @@
+{PRODUCT NAME}: UX AND UI SPECIFICATION
+Version 1, companion to OpenRead-TTS-Spec-v6.txt
+
+This file governs every screen, component, state and word of
+interface text. The main spec governs behaviour and security. The
+product name appears here as {Name}; it lives in constants.js and the
+i18n files.
+
+======================================================================
+1. DESIGN PRINCIPLES
+======================================================================
+
+1. One action to start reading. From any page, a single hotkey,
+   click or right-click opens the reader and starts speaking. No
+   setup screen stands between the user and the first word.
+
+2. The text is the interface. The reading surface takes the space;
+   controls stay small, quiet and in the same place. Nothing moves,
+   pops up or competes with the words while reading.
+
+3. The highlight is the signature. The moving highlight band is the
+   one visually distinctive element of the product. Everything else
+   is calm and disciplined so that the eye can follow it.
+
+4. Plain words. No technical vocabulary anywhere a reader can see it.
+   "Natural voice", never "model". "Downloading", never "fetching
+   weights". Technical detail lives only in the diagnostic report.
+
+5. Progressive disclosure. The first screen shows play, pause and
+   skip. Speed, voice and display are one tap away. Everything else
+   lives in Settings.
+
+6. Never lose the reader's place. Every interruption (scrolling away,
+   switching tabs, an error, closing the panel) has a one-tap way back
+   to the sentence being read.
+
+7. Errors give direction. Every error says what happened and offers
+   the next action as a button. No apologies, no dead ends.
+
+8. Accessible by construction: WCAG 2.2 AA is the floor, not a phase.
+
+======================================================================
+2. INFORMATION ARCHITECTURE
+======================================================================
+
+  Toolbar icon
+    click        -> opens the reader and reads this page
+    badge        -> small play glyph while reading (no count, no text)
+
+  Right-click menu (only when text is selected)
+    Read selection aloud
+    Read from here
+  Right-click menu (always)
+    Read this page aloud
+
+  Reader (Side Panel)
+    Header         document title, source, overflow menu
+    Reading area   the text, highlighted as it is read
+    Transport bar  play/pause, previous, next, speed, voice, display,
+                   outline
+    Sheets         Display (Aa), Voice, Outline (headings)
+    Overflow menu  Read whole page / Open PDF / Fix a pronunciation /
+                   Settings / Copy diagnostic report
+
+  Settings (full tab, options page)
+    Reading        display defaults, pauses, auto-scroll, word
+                   highlight
+    Voice          Basic or Natural, speed, Natural voice download and
+                   storage
+    Pronunciations my entries, packs, import, export
+    Shortcuts      current keys, link to Chrome shortcut settings
+    Privacy        what {Name} can see, what it stores, Clear all data
+    About          version, licences, source code, report a problem,
+                   security policy, accessibility statement
+
+  Welcome (full tab, on install only)
+
+======================================================================
+3. KEY SCREENS (ASCII wireframes; Side Panel shown at about 380 px)
+======================================================================
+
+3.1 Reader, playing
+
+  +------------------------------------------+
+  | Staff Report: 124 Main St          [...] |   header, 48 px
+  | toronto.ca               18 min left     |   source and time left
+  |------------------------------------------|
+  |                                          |
+  |  Recommendations                         |   heading
+  |                                          |
+  |  The applicant proposes a nine storey    |
+  | [mixed-use building with 140 residential]|   sentence band
+  | [units.] The proposal requires an        |   current word underlined
+  |  amendment to the Official Plan.         |
+  |                                          |
+  |  Staff recommend that Council approve    |
+  |  ...                                     |
+  |                                          |
+  |           ( Back to reading )            |   pill, only when the
+  |                                          |   user has scrolled away
+  |==========================================|
+  | ------------o---------------------------  |   progress, 4 px
+  |   |<     ( || )     >|     1.2x   Aa  ~  |   transport bar, 72 px
+  +------------------------------------------+
+     prev     play/pause  next  speed display voice
+
+  - Reading area is left aligned, line length capped (default about
+    65 characters, which fills the default panel width).
+  - The progress line is tappable: tapping jumps to that point,
+    snapping to the nearest sentence start.
+  - Time left is estimated from remaining characters and current
+    speed, rounded to whole minutes; under one minute shows
+    "Under a minute left".
+
+3.2 Reader, empty (panel opened with nothing loaded)
+
+  +------------------------------------------+
+  |                                          |
+  |   Nothing to read yet                    |
+  |                                          |
+  |   [ Read this page ]        primary      |
+  |   [ Read selected text ]    secondary    |
+  |   [ Open a PDF ]            secondary    |
+  |                                          |
+  |   Tip: Alt+Shift+R reads any page.       |
+  +------------------------------------------+
+
+  - "Read selected text" is disabled with a hint ("Select some text on
+    the page first") when there is no selection.
+
+3.3 Reader, loading
+
+  - Header shows the page title immediately (available from the tab).
+  - Reading area shows three grey text-line placeholders for at most
+    the extraction time; no spinner.
+  - Play button shows a thin circular progress ring while the first
+    sentence is prepared. Audio starts the moment it is ready.
+
+3.4 Display sheet (Aa)
+
+  +------------------------------------------+
+  |  Display                          [Done] |
+  |  Preview: "The quick reading of a long   |
+  |  report should feel calm and clear."     |   live preview in the
+  |------------------------------------------|   chosen settings
+  |  Style      [Comfort][Compact][Contrast] |   presets
+  |  Text size        A-  ======o====  A+    |
+  |  Spacing          -   ====o======  +     |   letter+word together
+  |  Line height      -   =====o=====  +     |
+  |  Line length      -   ======o====  +     |
+  |  Font       [ Atkinson Hyperlegible  v ] |
+  |  Background (o)Paper ( )Mist ( )Sage     |
+  |             ( )Grey  ( )White ( )Night   |
+  |  Line focus                     [  o ]   |
+  |  Word highlight                 [ o  ]   |
+  |  More display settings ->                |   opens Settings
+  +------------------------------------------+
+
+  - Sheet slides up from the transport bar and covers at most 70% of
+    the panel; the reading area stays visible above it and updates
+    live.
+  - Presets set several values at once; changing any slider switches
+    the preset label to "Custom".
+  - The single "Spacing" slider moves letter and word spacing together
+    in the evidence-based ratio (word spacing about three times letter
+    spacing). Separate controls live in Settings.
+
+3.5 Voice sheet
+
+  +------------------------------------------+
+  |  Voice                            [Done] |
+  |  Speed     0.8   1.0  [1.2]  1.5   2.0   |   presets, plus a
+  |            fine tune  -  1.20x  +        |   0.05 fine stepper
+  |------------------------------------------|
+  |  ( ) Basic voice   Built in. Works       |
+  |                    offline. No download. |
+  |  (o) Natural voice Clearer, more natural.|
+  |      Emma (British)              [ > ]   |   voice picker with
+  |      Preview: [ Play sample ]            |   sample
+  +------------------------------------------+
+
+  - If the Natural voice is not downloaded, its row shows the size and
+    a "Download (92 MB)" button (size always read from constants.js,
+    never typed into the interface text). Download progress appears
+    in this row and in a slim strip under the header; reading
+    continues with the Basic voice meanwhile.
+  - When the download completes: toast "Natural voice is ready."
+    with action "Switch now". Switching happens at the next sentence
+    boundary, never mid-sentence.
+
+3.6 Outline sheet
+
+  - List of headings with indentation by level; the current section is
+    marked; tapping a heading starts reading from it.
+  - If the document has no headings: "This document has no headings."
+
+3.7 Fix a pronunciation (in-context popover)
+
+  Triggered by selecting a word or phrase in the reading area and
+  choosing "Fix pronunciation", or from the overflow menu.
+
+  +--------------------------------------+
+  |  Fix pronunciation                   |
+  |  Written   [ OPA                   ] |
+  |  Say it as [ O P A                 ] |
+  |  [ Hear it ]                         |
+  |  Apply to  (o) All documents         |
+  |  [ Cancel ]              [ Save ]    |
+  +--------------------------------------+
+
+  - "Hear it" speaks the replacement with the current voice.
+  - After saving, the current sentence is re-read if it contains the
+    word. Toast: "Pronunciation saved."
+
+3.8 Welcome (full tab, on install)
+
+  Three short steps on one page, each skippable; total under one
+  minute.
+
+  Step 1  Hear it work
+          A short sample paragraph in the reader style with a large
+          play button. Plays immediately with the Basic voice and
+          shows the highlight moving. Text: "Press play. {Name} reads
+          every word and highlights as it goes."
+  Step 2  Make it comfortable
+          Three preset cards (Comfort, Compact, Contrast), each
+          rendering the same sample in its own settings, plus the six
+          background swatches. Choice saved instantly.
+  Step 3  Start reading anywhere
+          Pin instruction with an illustration of the puzzle-piece
+          menu and pin icon; the three shortcuts in large keycaps;
+          a note that Natural voice can be added any time, with its
+          size, and a "Download now" secondary button.
+  Finish  "You're set. Open any page and press Alt+Shift+R."
+
+3.9 Settings (options page, full tab)
+
+  - Left navigation with the six sections from section 2; on narrow
+    windows it becomes a top segmented control.
+  - Each setting has a one-line plain description underneath.
+  - Changes save instantly; a quiet "Saved" confirmation appears next
+    to the changed control for two seconds. No Save button.
+  - Privacy section opens with three short statements:
+      "{Name} only reads a page when you ask it to."
+      "What you read never leaves this computer."
+      "No account, no tracking, no ads."
+    followed by the details and a "Clear all data" button with a
+    confirmation step.
+
+======================================================================
+4. VISUAL DESIGN SYSTEM
+======================================================================
+
+All values are design tokens defined once (CSS custom properties
+generated from constants). Components never hard-code values.
+
+4.1 Identity
+  The subject is reading aloud: an ink line on a page, and a lamp
+  falling across the line being read. The visual identity is built on
+  that: quiet ink and paper tones for the interface, and a warm
+  lamplight band as the single distinctive element.
+
+4.2 Colour (light)
+  ink-900      #1D2433   primary text, icons
+  ink-600      #4A5468   secondary text
+  ink-300      #A9B1C0   disabled, dividers
+  surface      #FFFFFF   panel chrome, sheets
+  surface-alt  #F3F4F7   transport bar, inputs
+  accent       #2F4FA3   primary buttons, focus ring, progress
+  lamp         #FFE2A1   sentence highlight band
+  lamp-word    #2F4FA3   current-word underline (2 px), with the word
+                         text in ink-900
+  danger       #B3261E   errors
+  success      #2E7D4F   confirmations
+
+  Colour (dark)
+  ink-900      #E6E9F0   text
+  ink-600      #AEB5C2
+  surface      #171B22
+  surface-alt  #20252E
+  accent       #8FA8F0
+  lamp         #4D3F12   sentence band (text stays ink-900)
+  lamp-word    #F2C95C   current-word underline
+
+  Reading backgrounds (reading area only; chrome follows light/dark)
+  Paper  #FBF8F1   Mist  #EAF1F8   Sage  #EDF3EA
+  Grey   #EEEEEE   White #FFFFFF   Night #14171C (text #DDE2EA)
+
+  Contrast rules: body text at least 7:1 on every reading background;
+  interface text at least 4.5:1; the lamp band keeps text at least
+  7:1; focus ring at least 3:1 against both neighbours. Verify every
+  pair with an automated contrast check in tests.
+
+4.3 Typography
+  One family for interface and default reading text: Atkinson
+  Hyperlegible Next (SIL OFL; bundled, variable weight). Legibility
+  is the brand. [VERIFY licence and variable-font availability]
+  Interface scale (px): 12 caption, 14 body, 16 emphasis, 20 title.
+  Weights: 400 regular, 600 for titles and the play state label.
+  No all-caps labels. Sentence case everywhere.
+  Reading text uses the reading preferences in the main spec
+  (section 6), independent of the interface scale.
+
+4.4 Spacing, shape, elevation
+  Spacing scale: 4, 8, 12, 16, 24, 32, 48.
+  Radii by hierarchy, not one radius everywhere:
+    controls 8; sheets and popovers 16 (top corners only for sheets);
+    pills and the play button fully round.
+  Elevation only where something sits above the text: transport bar
+  (a 1 px top border, no shadow), sheets and popovers (one soft
+  shadow). The reading area is never boxed or carded.
+
+4.5 Iconography
+  Lucide icons (ISC licence), bundled as inline SVG, 20 px, stroke
+  1.75. Every icon button has a visible tooltip on hover and focus
+  and an accessible name.
+
+4.6 Motion
+  - Highlight band moves between sentences with a 120 ms ease-out
+    transition; the word underline moves without animation.
+  - Sheets: 180 ms slide and fade. Toasts: 150 ms fade.
+  - Auto-scroll keeps the current sentence in the upper third of the
+    reading area using smooth scrolling.
+  - prefers-reduced-motion: no transitions, instant scroll.
+  - Nothing animates on its own while the user is reading.
+
+4.7 Themes and system settings
+  - Interface follows the system light or dark setting; the reading
+    background is chosen separately.
+  - forced-colors (Windows High Contrast): use system colours; the
+    highlight becomes a Highlight-coloured outline; the word marker
+    stays an underline.
+  - Browser zoom up to 200% keeps the transport bar usable (controls
+    wrap into two rows rather than shrinking).
+
+======================================================================
+5. COMPONENTS AND STATES
+======================================================================
+
+5.1 Play/pause button (56 px, round, accent fill)
+  idle       play icon, label "Play"
+  preparing  play icon with progress ring, label "Preparing"
+  playing    pause icon, label "Pause"
+  paused     play icon, label "Resume"
+  error      play icon, accent outline only; the banner explains
+
+5.2 Icon buttons (40 px target)
+  previous sentence, next sentence, display, voice, outline, overflow.
+  Disabled state at ink-300 with the reason in the tooltip.
+
+5.3 Speed chip
+  Shows the current speed ("1.2x"); opens the Voice sheet scrolled to
+  speed.
+
+5.4 Progress line
+  4 px track, accent fill; grows to 8 px on hover and focus; keyboard
+  operable as a slider (arrow keys move by sentence, Page keys by
+  paragraph).
+
+5.5 Back to reading pill
+  Appears when the user scrolls the current sentence out of view
+  during playback; auto-scroll pauses while it is visible; tapping it
+  scrolls back and resumes auto-scroll. Disappears when the sentence
+  is back in view.
+
+5.6 Banners (inline, under the header)
+  One at a time, highest priority wins. Each has a message and at most
+  two actions. Examples in section 7.
+
+5.7 Toasts
+  Bottom, above the transport bar, 4 seconds, one action at most,
+  never for errors (errors use banners).
+
+5.8 Sheets
+  Modal to the panel; focus moves into the sheet and returns to the
+  triggering button on close; Escape closes; the reading area stays
+  visible and live behind.
+
+5.9 Sentence and word highlight
+  Implemented with the CSS Custom Highlight API: one highlight for
+  the sentence band (lamp), one for the current word (underline).
+  No DOM wrapping, so screen readers are not disturbed and long
+  documents stay fast.
+
+======================================================================
+6. KEY USER JOURNEYS
+======================================================================
+
+6.1 Read a webpage (the core journey)
+  1. Alt+Shift+R or toolbar click.
+  2. Panel opens (target under 300 ms) with title and placeholders.
+  3. Text appears; reading starts automatically (setting: "Start
+     reading when the reader opens", on by default). If Chrome blocks
+     audio from starting without a click inside the panel (see SPIKE
+     A), the play button shows its ready state with the label "Press
+     play to start", and one click starts reading. Never fail
+     silently.
+  4. First audio target: under 1 second with the Basic voice; under
+     2.5 seconds with the Natural voice already loaded.
+  Time from intent to first word: one action, about one second.
+
+6.2 Read a selection
+  1. Select text, right-click "Read selection aloud" (or Alt+Shift+S).
+  2. Panel shows only the selection, with a quiet link under it:
+     "Read the whole page".
+  3. When the selection finishes: "Finished. Read the whole page?"
+     as a toast with the action.
+
+6.3 Read a PDF
+  1. On a PDF tab, the panel shows the empty state with "Read this
+     PDF" as the primary button (or reading starts at once when opened
+     by hotkey).
+  2. Text streams in page by page; reading starts as soon as page one
+     is ready. A slim progress strip shows "Preparing page 4 of 38"
+     until all pages are in.
+  3. Scanned PDF: banner "This PDF is a scanned image, so there is
+     no text to read." with the action "Open another PDF".
+
+6.4 Add the Natural voice
+  - Offered in three places only: welcome step 3, the Voice sheet,
+    and once, as a dismissible card after the first completed
+    document. Never repeated after dismissal.
+  - Before download: size, the fact that it is a one-time download,
+    and that reading stays private.
+  - During: reading continues; progress in the Voice sheet and the
+    slim strip.
+  - On a device that cannot run it well: "This computer may read
+    slowly with the Natural voice. You can still try it." with the
+    recommended precision preselected.
+
+6.5 Return to a long document
+  - Reopening a known document shows a banner: "Continue from
+    'Recommendations'? [Continue] [Start over]". Uses the nearest
+    heading as the landmark, not a sentence fragment.
+
+6.6 Fix a pronunciation while reading
+  - Pause, select the word in the reader, "Fix pronunciation",
+    type, Hear it, Save. The sentence is re-read. Under 20 seconds.
+
+6.7 Recover from a problem
+  - Every error banner carries the next action. If the user needs
+    help, Settings > About > "Report a problem" explains the
+    diagnostic report and links to the issue tracker.
+
+======================================================================
+7. INTERFACE TEXT
+======================================================================
+
+7.1 Voice and rules
+  - Plain, calm, brief. Sentence case. Active voice.
+  - Name actions by what happens: "Read this page", not "Start".
+  - The same action keeps the same name everywhere: the menu item,
+    button and toast all say "Read selection aloud" / "Reading
+    selection".
+  - No apologies, no exclamation marks, no jokes in errors.
+  - Numbers as digits; sizes in MB; times in minutes.
+
+7.2 Glossary (use these words, and only these)
+  reader, read this page, read selection aloud, read from here,
+  Basic voice, Natural voice, speed, display, outline, pronunciation,
+  pack, pause, resume, back to reading, download, diagnostic report.
+  Never shown to users: model, engine, TTS, WASM, WebGPU, ONNX,
+  dtype, token, chunk, cache (except "Clear all data").
+
+7.3 Key messages
+  Empty reader      "Nothing to read yet"
+  Extraction note   "Found 142 paragraphs. Some pages load more as
+                    you scroll; scroll to the end first to include
+                    everything."
+  Size cap          "This page is very long. Reading stops at
+                    'Section 9'."
+  No selection      "Select some text on the page first."
+  Scanned PDF       "This PDF is a scanned image, so there is no text
+                    to read."
+  Password PDF      "This PDF is password protected." [Enter password]
+  Download failed   "The Natural voice did not finish downloading."
+                    [Try again]  Reading continues with the Basic
+                    voice.
+  Offline, no voice "The Natural voice needs to be downloaded again
+                    when you are online. Using the Basic voice."
+  Voice fallback    "Switched to the Basic voice to keep reading."
+                    [Details]
+  Page changed      "The page changed while it was being read."
+                    [Read again]
+  Storage full      "There is not enough space to save the Natural
+                    voice (needs 92 MB)." [Learn more]
+
+======================================================================
+8. ACCESSIBILITY
+======================================================================
+
+  - WCAG 2.2 AA across reader, sheets, settings and welcome.
+  - Target size: 40 px for icon buttons, 56 px for play; nothing
+    below 24 px.
+  - Focus: always visible, 2 px accent ring with 2 px offset; focus
+    order follows visual order; focus never trapped except inside an
+    open sheet.
+  - Keyboard map shown in Settings > Shortcuts and in a "Keyboard
+    shortcuts" item reachable with "?" in the panel.
+  - Screen readers: status changes (playing, paused, voice switched,
+    errors) announced through one polite live region; the moving
+    highlight is not announced; the reading area is a document region
+    with headings exposed, so screen-reader users can navigate it.
+  - Colour is never the only signal: the current word is underlined;
+    errors have icons and text.
+  - Text in the panel resizes with browser zoom to 200% without loss.
+  - Captions for any welcome-page audio: the sample text is always on
+    screen.
+
+======================================================================
+9. PERFORMANCE BUDGETS (perceived speed is part of the design)
+======================================================================
+
+  Panel visible after action          under 300 ms
+  Text visible (typical article)      under 500 ms
+  First audio, Basic voice            under 1 s
+  First audio, Natural voice (warm)   under 2.5 s
+  Highlight update per sentence       under 16 ms (one frame)
+  Sheet open                          under 100 ms to first frame
+  Settings page interactive           under 500 ms
+
+======================================================================
+10. STORE LISTING VISUALS
+======================================================================
+
+  - Screenshots (1280 x 800): reader mid-sentence on a real report;
+    Display sheet with the live preview; Welcome step 2; Privacy
+    section; PDF reading with page progress.
+  - Each screenshot carries one short caption in the interface voice,
+    for example "Reads every word, and shows you where it is."
+  - Promotional tile: the lamplight band across a line of text, with
+    the name. No device mockups, no stock photography.
+  - Icon: a simple mark built from the highlight band and a line of
+    text; legible at 16 px; tested on light and dark toolbars.
+
+======================================================================
+11. UX ACCEPTANCE CHECKS
+======================================================================
+
+  - A first-time user starts reading a page within 10 seconds of
+    finishing the welcome page, without instructions.
+  - A user can change speed, voice and display without leaving the
+    reader.
+  - Scrolling away and returning to the reading position takes one
+    tap.
+  - Every error state in 7.3 is reachable in tests and shows its
+    action.
+  - Keyboard-only and screen-reader walkthroughs of journeys 6.1 to
+    6.6 complete without assistance.
+  - Beta testers (Phase 4) rate ease of starting and ease of
+    following along; issues logged before public launch.

@@ -1,0 +1,228 @@
+# Decisions and findings
+
+Evidence log required by spec v6 (section 9). Phase 0 and Phase 1, built 2026-10-16.
+
+## Status of [VERIFY] items
+
+| Item | Status |
+|---|---|
+| `sidePanel.onClosed` needs Chrome 142 | **Not yet verified.** The manifest and code assume it (guarded with `?.`, so older Chrome degrades rather than crashes). Confirm against Chrome's release notes and on a real Chrome 142+ before Phase 4. |
+| Hotkey-opened panel can start speech with no extra click (SPIKE A) | **Not tested.** The UX fallback is built: if no audio starts within 2 s of an auto-start, the play button shows "Press play to start". Unit-tested; real behaviour unknown. |
+| `selectionText` in Chrome's PDF viewer / Google Docs | **Not tested.** The code path exists (selection text from the menu is used when nothing can be injected). |
+| Atkinson Hyperlegible Next licence and variable font | **Not done.** Font files are not bundled yet; see "Fonts" below. |
+| Permission warnings at install | **Not tested** in real Chrome. The manifest asks for exactly the five permissions; a test enforces it. |
+| Everything else (CORS, Supertonic licence, trader status, IT policy) | Phase 2 and later, unchanged. |
+
+## What was verified, and how
+
+- **Automated (Vitest, jsdom):** message validator fuzzing, sentence splitting with one fixture per abbreviation entry, length-safe chunking, pronunciation matching and import, extractor (hostile markup, 50,000 paragraphs, deep nesting), playback controller against a scripted fake engine, banned-API and i18n-coverage rules, manifest permissions, WCAG contrast of every colour pair in the UX spec.
+- **Built pages in a browser tab, with a stubbed `chrome` API and a fake voice** (`scripts/dev`): rendering, auto-start, sentence band and word underline moving, pause/resume, Space / H / Shift+H, outline jump, Display / Voice sheets (presets, live values, Escape returns focus), More menu, Fix pronunciation (save and store), scroll-away pill and Back to reading, error and empty states, selection mode, Welcome, Settings (add / import preview / export, packs, privacy clear, About, diagnostic report).
+- **Not verified:** anything that needs real Chrome: `sidePanel.open()` from a gesture, the four hotkeys, the right-click menu, the toolbar badge, injection into a real page, real system voices and their word-boundary events, screen readers. Screenshots could not be taken (the browser pane was hidden), so visual polish is unchecked.
+
+## Design decisions
+
+- **Dev dependencies:** esbuild (bundler), Vitest and jsdom (tests). Runtime dependency: `@mozilla/readability` only. Spec 7.3 lists no dev tools; these are build-time only and not shipped.
+- **Pull model for page text.** The service worker never pushes page text to the panel at the moment of a gesture. It sends a small request (mode, tab id); the panel then asks for extraction and receives the blocks as the reply. Selected text from the right-click menu is held in memory for at most 10 seconds.
+- **No persistent content script.** The extractor is injected on demand, returns its result, and removes its own entry point from the page.
+- **Rendering budget (spec 5.1).** Instead of list virtualisation, blocks are rendered in slices of 400 (first screen appears at once) with `content-visibility: auto` so off-screen blocks cost no layout, and highlights use the CSS Custom Highlight API. This was not measured on a 50,000-paragraph document in a real browser; the extraction half is tested at that size. If it is slow, add virtualisation.
+- **Lamp colour follows the reading background, not the browser's dark mode.** Otherwise dark ink lands on the dark lamp band when a light reading background is used in a dark browser. Contrast tests encode this.
+- **Pronunciation packs use a `next: "digit"` rule** (the abbreviation is replaced only when a number follows), so "s." becomes "section" in "s. 34" but not in "the letter s.".
+
+## Deviations from the spec (all small, none touch the invariants)
+
+1. **"Read selected text" in the empty state cannot be disabled** when nothing is selected: that needs reading the page before the user asks. It stays enabled and a hint is always shown.
+2. **"Read this page" from the empty state can fail** on a tab the user has not invoked the extension on, because `activeTab` is only granted by the toolbar button, a hotkey or the right-click menu. The error says to click the toolbar button or use the shortcut.
+3. **Open PDF is omitted** from the menu until Phase 3.
+4. **Fix pronunciation opens as a sheet**, not a floating popover.
+5. **"Saved" appears once per page** (top right of Settings), not beside each changed control.
+6. **Display sheet height** is capped at 70% of the viewport height, not of the panel.
+7. **Welcome page** uses text for the pin instructions; the puzzle-piece illustration is not drawn.
+
+## Fonts
+
+Atkinson Hyperlegible Next, Lexend and OpenDyslexic must be packaged locally (never loaded from the web). Drop these into `src/fonts/` with their licence files and rebuild; `build.mjs` declares only the fonts that exist:
+
+- `AtkinsonHyperlegibleNext.woff2` (variable)
+- `Lexend.woff2` (variable)
+- `OpenDyslexic-Regular.woff2`, `OpenDyslexic-Bold.woff2`
+
+Until then the reader falls back to Segoe UI / system-ui, which is a fine reading face but not the intended default.
+
+## Placeholders to replace before publishing
+
+- `OWNER` in `src/constants.js` (`URLS`): the GitHub account or organisation.
+- `NATURAL_VOICE_SIZE_MB` is a placeholder until SPIKE B fixes the real figure.
+- Final product name (currently "OpenRead", a working name) in `constants.js` and `_locales/en/strings.json` only.
+- `docs/accessibility.md` is a stub.
+
+
+---
+
+# Phase 2: Natural voice (built 2026-10-17)
+
+## Spike results (evidence)
+
+**SPIKE A: engine host, threads, autoplay**
+- Host: a packaged Web Worker spawned by the side panel (the default in spec 2.2). The model unloads when the panel closes. An offscreen document was not needed.
+- Threads: **no gain.** The processor path took 17.5 s for a 2.65 s sentence with one thread and 17.5 s with four threads and cross-origin isolation enabled. Cross-origin isolation is therefore **not** enabled in the manifest.
+- Speed (real browser, real model, processor path "wasm", q8): model load 5.8 to 6.7 s; **2.65 s of speech took 17.5 s to make (6.6x slower than real time)**; 3.33 s took 24.2 s (7.3x). The same model in Node on the processor: 1.15x for a short sentence. In plain terms, **the processor-only path cannot read live.**
+- **WebGPU (measured 2026-10-17, same browser, full-precision fp32 model, 326 MB, approved download):** model load 3.2 s. The first synthesis includes one-off setup (8.3 s for 2.6 s of speech; 9.0 s for 3.4 s in the reader). After that, **0.5 to 0.7x real time** (1.3 to 1.9 s to make 2.6 s of speech; 3.5 to 4.0 s for 6 to 8 s sentences; a 1.85 s sentence took 1.6 s because of a fixed cost of roughly 1 s per piece). That is about **10 times faster than the processor path**, and it keeps ahead of the voice when reading a real document (sentences advanced at speaking pace, with look-ahead).
+  - Headroom is modest on this computer: synthesis time does not shrink when speech is sped up, so at about 1.5x speed and above the real-time factor approaches or passes 1. The slow-computer notice offers the Basic voice then. A later improvement is to synthesize at 1.0x and time-stretch the audio for higher speeds.
+  - First audio is slow the first time (about 17 s from pressing play: 3 s load plus about 9 s one-off setup). Not yet measured whether the browser keeps the compiled GPU programs between sessions.
+- Autoplay: in the test browser, audio started after an automatic start with no extra click (state went to "playing"). Real Chrome with a hotkey-opened panel is still untested; the "Press play to start" fallback exists and is tested.
+
+**SPIKE B: packaging and network**
+- CORS: verified with requests carrying a chrome-extension origin. huggingface.co answers with that exact origin, and its CDN answers "*". An extension with **no host permissions** can download. Confirmed again in a real browser: all 10 files downloaded and verified.
+- Hosts: files redirect from huggingface.co to us.aws.cdn.hf.co. The allowlist is huggingface.co and *.hf.co over https, and the **final** address after redirects is checked too.
+- Pinned commit 1939ad2a8e416c0acfeecc08a694d14ef25f2231 (Apache-2.0). SHA-256 and byte length of every file are in constants.js. The repository listing's hash for the q8 model matched our own measurement, so the listing is used for the larger models.
+- Voice data: 6 voices (Heart A, Bella A-, Nicole B-, Emma B-, Michael C+, George C), 0.52 MB each, downloaded and verified with the model, not fetched at runtime by the library. Grades are Kokoro's own.
+- Storage persistence: navigator.storage.persist() is requested after a download. unlimitedStorage is **not** declared, so there is no extra install warning. Space is checked before downloading.
+- dtype per backend: q8 for the processor (92 MB), fp32 for the graphics processor (326 MB). fp16 (163 MB) is a candidate to halve the graphics download once it has been listened to and measured.
+- Package size: 26.8 MB, of which 21.6 MB is the speech runtime (WebAssembly), shipped inside the extension and never loaded from a CDN. A processor-only runtime would save about 10 MB.
+
+**SPIKE D: engine and word timings**
+- Only Kokoro was evaluated. **Supertonic 3 was not**, and remains the candidate if the graphics path disappoints: it is described as much faster, but its weights are OpenRAIL-M and its repository is archived.
+- Word timings: the standard Kokoro model exports none, so the Natural voice highlights the **sentence only** (spec 2.9: no guessed word timings). The timestamped export is not built.
+- Voice quality: audio samples of planning text are in docs/samples (made through the extension's own pronunciation packs). Judging them is the user's call, as the spec says.
+
+## The truncation hazard, demonstrated
+kokoro-js accepts text of any length and silently drops what is over about 510 tokens. A 3,812-token test text produced only 24.4 s of audio. The extension counts the real tokens first (kokoro-pipeline.js), refuses over-long text, and the engine splits it and speaks every part. Its text front-end is a port of kokoro-js's (Apache-2.0, credited in the file and in THIRD_PARTY_NOTICES) and was verified to produce **identical audio, sample for sample**, on number, money, year and title text (scripts/dev/verify-pipeline.mjs).
+Split size: planning prose runs 1.0 to 1.5 model tokens per character (scripts/dev/calibrate-chunks.mjs), so sentences are split at 360 characters; number-heavy text can exceed that and is caught by the real count.
+
+## Safety properties of the Natural voice (all tested)
+- Downloads: only https, only huggingface.co or *.hf.co, final address re-checked, no cookies, no referrer, size capped, SHA-256 verified, nothing stored on mismatch.
+- Store: a verification record is kept per file and checked on every load; re-hashed if missing or inconsistent; a tampered file is deleted and never served.
+- The speech worker imports a network guard first. Inside the worker, fetch to any address but the extension itself is refused, and XMLHttpRequest, WebSocket and EventSource are removed. The library's own remote loading is switched off and it can only read the verified store.
+- The build stubs out Node-only packages and removes the library's default CDN address. The bundle check fails on any new remote URL, and requires the guard and the packaged runtime files.
+- npm audit reports advisories in sharp, onnxruntime-node and their dependencies. None ships: those are Node-only packages that the build replaces with an empty module (checked by check-bundle).
+
+## Playback
+- Audio engines are synthesized a few sentences ahead and played through Web Audio; pause suspends the audio clock. Switching engine happens at a sentence boundary. If the Natural voice fails mid-document, reading continues with the Basic voice from the same sentence, and the person is told.
+- If the Natural voice cannot keep up (real-time factor above 1.15 over two readings), a one-time notice offers the Basic voice.
+
+## Pronunciation packs (research by a delegated agent, reviewed here)
+- Six packs: General (24), Ontario planning and legal (143, with patterns for statute citations, section references, PPS policy numbers, by-law numbers, Bill C-5, OLT case numbers and areas), Housing and development finance (37), Environment and heritage (67), Transportation and transit (41), Academic citations (23). Sources and the entries deliberately left out are in docs/pack-sources.md.
+- Rule engine: added case-sensitive rules, regular-expression rules with named groups, and "next: capital". Found and fixed a bug: "next: capital" was case-insensitive.
+- Decision: ZBA, ZBAs and ZBL are spoken "zed B A" (Canadian), not "Z B A".
+- Splitter table: added "c." (chapter, only before a statute chapter), Sched., para., subs., sec., cl., reg., v. (before a capital), et al., et seq., vol., ch., Figs., cf., viz., esp., ibid., n.d., Ont., Co., Corp., Dept., Govt., Blvd., Hwy., Pkwy., Cres., each with a fixture. A calibration run found that "R.S.O. 1990, c. P.13" was being cut into two sentences, which would have stopped the citation rules from ever matching.
+- The academic pack turns a DOI link into "D O I link" (drops the link text from the audio).
+- Unverified: "clause a" and "chapter P 13" depend on the voice reading a single letter as a letter name.
+
+## Still open
+- fp16 (163 MB) for the graphics path: would halve the download; needs a listen and a measurement.
+- Irish and Scottish voices: see "Phase 2b: Piper voices" below. Alba (Scottish) is built; Jenny (Dioco, Irish) is built too.
+- First-audio delay on the graphics path (see above); possible warm-up or caching.
+- Real Chrome: side panel, hotkeys, autoplay, the extension origin for downloads, the voice under the extension's own security policy (tested here only on localhost).
+- Supertonic comparison (SPIKE D).
+- Fonts still not bundled.
+
+## Bugs found by testing in a real browser (all fixed, all now covered by tests)
+- **The Cache API refuses one 325 MB entry** ("Unexpected internal error") though it took 92 MB. Large files are now stored in 32 MB parts, with the record entry written last so an interrupted write counts as missing.
+- **The Cache API drops #fragments from its keys**, so parts keyed with "#part-N" collapsed into one entry and the download wrongly reported ready. Parts now use a query string, and the test fake behaves like the real browser. The next check on opening the panel detected and repaired the bad entry.
+- A browser storage error (a DOMException with a numeric code) was shown as "offline". It now says the voice could not be saved, or that there is not enough space.
+- The "reading slowly" notice fired falsely because the one-off setup reading dragged the average up. It now ignores the first reading and uses the median.
+- Found earlier, and fixed: the sentence splitter cut "R.S.O. 1990, c. P.13" in two, which would have stopped the citation rules from ever matching.
+
+## Decision: ZBA
+The voice is asked for the right sounds ("zed B A" becomes zed, bee, ay) but the model clips the final stressed "A", and a listener heard "zed bee eh". Four spellings were rendered (docs/samples/zba) and the user chose sample 4, "zed B A," with a comma. The planning pack now adds that pause after ZBA and ZBAs, unless punctuation already follows (so there is never a double comma). Other acronyms ending in a spelled "A" (OPA, SPA, GFA) may be clipped the same way; they have not been judged, so they are unchanged.
+
+
+---
+
+# Phase 2b: Piper voices, for Scottish and Irish accents (built 2026-10-17)
+
+Kokoro has American and British voices only. The user likes Irish and Scottish English, so a second Natural-style engine runs Piper voices from the rhasspy/piper-voices collection (MIT, tagged on the repository). Same interface (`kind: 'pcm'`), same safeguards, separate worker.
+
+## Evidence
+
+- **Speed on the processor alone (the point of the exercise).** Alba, medium, real browser pane, 16-core PC, onnxruntime-web on the processor ("wasm"), using the runtime files the extension already ships: model load 3.0 s; **real-time factor 0.42 to 0.73** on 3 to 5.5 s sentences, one thread. With 4 threads (cross-origin isolated) 0.35 to 0.6. Through the finished extension code (download, verified store, worker, reader), a sentence of 2.35 s took 0.99 s (0.42), and a document was read sentence by sentence at speaking pace with no pauses. Kokoro on this same path measured 6.6 to 7.3. **Piper is about ten times faster and needs no graphics card.** In Node the same model runs at 0.08.
+- **Why:** Alba is a 63 MB VITS model at 22,050 Hz, against Kokoro's 82 million parameters at 24,000 Hz. The cost is naturalness: these are plainer voices than Kokoro. Judging that is the user's call by ear (docs/samples/alba.wav).
+- Not measured: a slower computer than this 16-core machine; the finished extension in real Chrome.
+
+## Voices and licences (each checked)
+
+| Voice | Accent | Size | Licence | Status |
+|---|---|---|---|---|
+| Alba (en_GB-alba-medium) | Scottish | 63,201,294 bytes | CC BY 4.0 (University of Edinburgh dataset). Credit shown in the voice card and in THIRD_PARTY_NOTICES.txt. | Built |
+| Jenny (Dioco) (en_GB-jenny_dioco-medium) | Irish | 63,201,294 bytes | Dioco dataset terms, read from github.com/dioco-group/jenny-tts-dataset (README; there is no LICENSE file): use allowed, commercial use allowed, no restriction on distributing generated audio, **attribution required in software that generates audio from the dataset, and the voice must be called "Jenny (Dioco)"**. No further restrictions. Treated as permitted for this GPL project provided the credit is shown. | Built |
+| VCTK, 109 speakers (en_GB-vctk-medium) | Mixed UK and Irish regional | 76,952,753 bytes | CC BY 4.0 | Not built |
+
+VCTK is multi-speaker (ids p225 to p376 and s5). The corpus records speakers with English, Scottish, Irish, Northern Irish and Welsh accents, but the table that says which id has which accent ships inside the corpus archive, which was not downloaded, so no accent-to-id mapping was made. Its shipped settings (length scale 1.4, noise 0.333) are slow and steady. The pipeline already sends a speaker id for multi-speaker voices (always 0 so far). Adding VCTK means getting the accent table, auditioning candidate speakers, and choosing a few.
+
+Pinned commit c10ece1aade47bb51c153c893d14e5bf8e5b7117 of rhasspy/piper-voices. Alba's model hash comes from the repository listing and matched our own hashing of the download; its configuration file (4,888 bytes) was hashed from the download. The rhasspy/piper code repository is archived (MIT); its successor is GPL. Only the voices are used here, with the id layout of Piper's voice.py re-implemented in `piper-frontend.js`.
+
+## How it works
+
+1. Text is tidied (quotes, dashes, titles), split at punctuation, and turned into sounds by espeak-ng, voice `en-gb-x-rp`, through the `phonemizer` package that the Kokoro path already uses. Punctuation is kept, as Piper does.
+2. Sounds become the voice's numbers by its `phoneme_id_map`: start mark, each sound then a blank, end mark. Sounds with no number are skipped (Piper skips them too); no words are dropped.
+3. onnxruntime-web runs the model: `input`, `input_lengths`, `scales` (noise, length, noise width). Speed sets the length scale to `length_scale / speed`.
+4. The number count is checked first. Over 600 raises "too long" and the engine splits and joins the parts, as with Kokoro. Nothing is truncated. The reader also splits sentences at 300 characters.
+
+## Decisions
+
+- **A separate engine and card, not a Kokoro voice.** Piper voices are separate models with separate downloads. Engine `piper`, preference `piperVoice`, its own card "Scottish and Irish voices" in the voice controls, one 63 MB download per voice.
+- **Same runtime files.** The Piper worker uses the packaged `ort-wasm-simd-threaded.jsep` files that the Kokoro worker uses (byte-identical to onnxruntime-web's). The package grew from 26.8 MB to 30.3 MB, all of it the new worker bundle (the onnxruntime JavaScript plus the espeak data carried by the phonemizer package).
+- **onnxruntime-web is now a direct dependency** (exact version 1.22.0-dev.20250409-89f8206ba4, the one transformers.js already pulled in).
+- **Same network rules.** `piper-worker.js` imports the network guard first; downloads go through the one network module (the host allowlist already covers huggingface.co and *.hf.co); files are kept by `createModelStore` (32 MB parts, query-string part keys) in their own cache; hashes are verified; `check-bundle` now requires the guard in both workers. The manifest is unchanged: no new permissions.
+- **Threads:** one (cross-origin isolation is still off, as for Kokoro). Four would be 20 to 40% faster; not needed.
+- **No word timings.** Like Kokoro, the Piper voices highlight the sentence only.
+
+## Verified, and how
+
+Tests (test/piper.test.js, 17 cases): pinned values, id layout, skipped sounds, real espeak output, speed to length scale, silence for empty text, over-long text refused not cut, parts joined, speaker id, store hash check and pinned address. In a real browser through the built Settings page and reader (dev harness; the network was replaced by a local copy of the same file, with the real hash check running): download and verification of both files (the 63 MB model in two stored parts), the card states, sample playback, and reading a document sentence by sentence. **Not verified:** real Chrome, listening quality (sample at docs/samples/alba.wav, made in Node through the pronunciation packs), a computer slower than this one.
+
+## Open
+
+- Jenny (Dioco) was added the same day (config 4,895 bytes, SHA-256 a9a7a93a...); sample at docs/samples/jenny_dioco.wav. Not yet timed in a browser; same model size and architecture as Alba.
+- VCTK accents (see above).
+- Piper sounds plainer than Kokoro. Both can stay; the choice is per card.
+
+
+---
+
+# Decision: Natural voice is Piper only (2026-10-17)
+
+**What the user said** (relayed): they do not want Scottish and Irish voices separate; they want the lightweight voices to be the only Natural voices, and the graphics card requirement gone. They then tested the Piper voice in real Chrome: it spoke.
+
+**What changed.** The Kokoro path was removed completely, and the Piper voices became the one "Natural voice":
+
+- Engines are now `system` (Basic voice) and `piper` (shown to the person simply as "Natural voice"). One card in the voice controls (reader options and Settings), with a voice chooser (Alba, Scottish; Jenny (Dioco), Irish), per-voice size (63 MB), download, progress, cancel, try again, sample, and "Use Natural voice", plus the licence credit for the chosen voice. Nothing in the interface mentions graphics cards, processors or how the voice runs; the "Advanced: how the Natural voice runs" disclosure is gone.
+- Removed: `kokoro-engine.js`, `kokoro-frontend.js`, `kokoro-pipeline.js`, `natural-voice.js`, `tts-worker.js`, the `NATURAL` constants block, `naturalFiles`, `naturalSizeMb`, the Transformers cache adapter in the model store, the build hardening that only existed for transformers.js, the Kokoro dev scripts (`make-samples`, `verify-pipeline`, `calibrate-chunks`, `bench-voice`, `make-variants`), their strings, and their tests. `PiperEngine` is now a standalone class (it used to extend the Kokoro engine); the Piper text front-end carries its own punctuation splitter.
+- Dependencies: removed `kokoro-js` and `@huggingface/transformers`. Runtime dependencies are now `@mozilla/readability`, `onnxruntime-web` (exact 1.22.0-dev.20250409-89f8206ba4) and `phonemizer`. `npm audit` reports 0 vulnerabilities; the advisories in sharp and onnxruntime-node are gone because those packages are no longer installed.
+- Runtime files: the worker imports `onnxruntime-web/wasm` (processor only), so the build ships `ort-wasm-simd-threaded.mjs` and `.wasm` (about 11 MB) instead of the graphics-capable `.jsep.` pair (about 21 MB). `check-bundle` requires the first pair, forbids the second, and now has one allowed documentation host (web.dev) instead of eight.
+- Package size: 30.3 MB before, 14.5 MB after (26.8 MB before Piper was added).
+- Saved settings: an engine of `natural` becomes `piper`; `naturalVoice` and `naturalBackend` are ignored and dropped (`sanitizePrefs`). `piperVoice` is the chosen Natural voice. A leftover store of the first Natural voice (cache names starting `voice-`, 329 MB) is deleted the first time the Natural voice card checks what is stored.
+- The "reading slowly" notice and the first-reading warm-up logic use the Piper engine's real-time factor, unchanged (median of three readings after the first). The fallback to the Basic voice when the Natural voice fails is unchanged.
+- Fixed on the way: the Basic voice card kept saying "In use" after the Natural voice finished its check, because it was only updated when preferences changed. It now follows the Natural voice's state.
+
+**Speed after the change (same computer, same hour, one thread, processor only, A/B in a browser tab).** Plain wasm runtime 0.59 to 0.80 times real time; graphics-capable runtime 0.63 to 0.83. Equal within noise. This computer was busier than in the first measurement (0.42 to 0.73), so the range is a little higher than recorded in Phase 2b. In the extension itself, a 2.3 s sample took 1.7 to 2.1 s once warm (0.72 to 0.86; the first one after loading took 1.14, which the slow-notice logic ignores). Still faster than real time, with less headroom than the first numbers suggested, and a computer slower than this 16-core one has not been tried.
+
+**Kokoro, kept as history.** The findings above stay as recorded: a 329 MB download, a graphics card required, 12 to 17 s to the first sound, and the processor-only path about 7 times slower than real time (6.6 to 7.3). Those were the reasons for this decision. The Kokoro samples (`docs/samples/af_heart.wav`, `bf_emma.wav`, `zba/`) are kept as a record; nothing builds them any more.
+
+**Superseded by this decision.** In "Phase 2b" above: the separate card, the engine id `natural` versus `piper`, the claim that the Piper worker shares the Kokoro runtime files, and the dependency note. The "Spike" and "Safety properties" sections describe the removed Kokoro engine; the safety properties still hold, now for the Piper worker only.
+
+**Tests.** 300 pass (was 287 before Piper, 305 with both engines): the Kokoro tests were removed or rewritten for Piper, and new ones cover the migration of saved settings and the two-engine set.
+
+**Still open.** More voices (an American or an English male voice would be sensible): see the list given to the user. Real Chrome beyond the user's single test; a slower computer; VCTK accents.
+
+---
+
+# Two more Natural voices: Cori (English) and Joe (American) (2026-10-17)
+
+The user chose "one English, one American". The choice of which voices was made by the assistant from the Piper list, on licence cleanliness (public domain or CC0, nothing non-commercial): Cori and Joe. Judging how they sound is the user's call by ear (docs/samples/cori.wav, docs/samples/joe.wav).
+
+| Voice | Files at commit c10ece1a | Bytes | SHA-256 | Licence | Gender |
+|---|---|---|---|---|---|
+| Cori, English | en/en_GB/cori/medium/en_GB-cori-medium.onnx | 63,531,379 | 1899f98e5fb8310154f3c2973f4b8a929ba7245e722b3d3a85680b833d95f10d | Public domain (LibriVox recordings; model card and the author's page, brycebeattie.com/files/tts/) | Female, stated by the author ("UK English female voice") |
+| | …onnx.json | 4,966 | e262c16d7f192f69d4edd6b4ef8a5915379e67495fcc402f1ab15eeb33da3d36 | | |
+| Joe, American | en/en_US/joe/medium/en_US-joe-medium.onnx | 63,201,294 | 58afce0321b8d9c46d7cdf9c16500cc55a793b4220212dba6b70fb788b3baf06 | CC0 (model card; Nabu Casa voice-datasets README says all its datasets are CC0 and asks to be cited) | Not stated in the documentation, so none is shown |
+| | …onnx.json | 4,794 | 3d6d5410b3795cb1950595247ef8f06190719e6fdbfa3a2356d8ec368e1aad33 | | |
+
+Both model hashes matched the repository listing's; the small files were hashed from the downloads. Sizes shown to the person: Cori 64 MB, Joe 63 MB.
+
+- **A voice-specific detail that mattered:** each voice names its own espeak-ng voice in its configuration (Alba `en-gb-x-rp`, Cori `en`, Joe `en-us`). The first version of the front-end hard-coded the Alba one, which would have given Joe British sounds. The pipeline now reads `espeak.voice` from each voice's configuration (test: "speaks each voice with the espeak voice its own configuration names"). The sound tables differ in size too (Alba 154 entries, Cori 157, Joe 151).
+- **Labels:** the chooser reads "Alba (Scottish, female)", "Jenny (Dioco) (Irish, female)", "Cori (English, female)" and "Joe (American)". A voice with no verified gender has none in its label.
+- **Credit:** neither needs one; both are listed in THIRD_PARTY_NOTICES.txt, with the Nabu Casa repository cited for Joe as its owners ask. The card shows a short plain line about each voice's source.
+- **No Canadian voices exist** in rhasspy/piper-voices (the en/ folder has only en_GB and en_US).
+
+**Speed, in a browser, one thread, processor only.** When the computer was quiet, all three voices measured the same within noise: Joe 0.30 to 0.32 times real time, Cori 0.29 to 0.30, Alba 0.30 to 0.31 (model load 1.2 to 1.7 s). When other programs were busy on this computer (the user's own background applications) the same voices measured 0.6 to 0.9, with single readings of 1.0 to 1.8 (Alba and Cori). So these voices keep ahead of speech on an idle computer with plenty to spare, but a busy one can fall behind, which is what the slow-reading notice is for. The earlier ranges in this file (0.42 to 0.86) were taken in that busy state. In Node (a different, slower build of the runtime), Cori 0.32, Joe 0.48, Alba 0.61.
