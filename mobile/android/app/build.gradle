@@ -32,13 +32,26 @@ android {
             keyAlias "lectordebug"
             keyPassword "android"
         }
+        // The real key. It never lives in the repository: CI decodes it from a GitHub secret into a
+        // temporary file and passes its path and password in through the environment.
+        release {
+            def ks = System.getenv("LECTOR_KEYSTORE")
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv("LECTOR_KEYSTORE_PASSWORD")
+                keyAlias "lector"
+                keyPassword System.getenv("LECTOR_KEYSTORE_PASSWORD")
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            minifyEnabled true
+            // Off: shrinking can strip classes that Capacitor plugins load by reflection.
+            minifyEnabled false
+            if (System.getenv("LECTOR_KEYSTORE")) signingConfig signingConfigs.release
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }

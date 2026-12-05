@@ -55,22 +55,41 @@ jobs:
         run: |
           npm run build
           npx cap sync android
+      - name: Release key (from the repository secret, if it has been added)
+        id: key
+        env:
+          KEY_B64: ${{ secrets.LECTOR_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEY_B64" ]; then
+            echo "$KEY_B64" | base64 -d > "$RUNNER_TEMP/lector-release.jks"
+            echo "path=$RUNNER_TEMP/lector-release.jks" >> "$GITHUB_OUTPUT"
+            echo "signed=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release key yet: building a debug APK only, and publishing no release."
+            echo "signed=no" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build the APK
         working-directory: mobile/android
         env:
           LECTOR_VERSION_CODE: ${{ github.run_number }}
-        run: ./gradlew --no-daemon assembleDebug
-      - name: Name the APK
+          LECTOR_KEYSTORE: ${{ steps.key.outputs.path }}
+          LECTOR_KEYSTORE_PASSWORD: ${{ secrets.LECTOR_KEYSTORE_PASSWORD }}
         run: |
-          mkdir -p out
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "out/lector-${{ github.run_number }}.apk"
+          if [ "${{ steps.key.outputs.signed }}" = "yes" ]; then
+            ./gradlew --no-daemon assembleRelease
+            mkdir -p ../../out && cp app/build/outputs/apk/release/app-release.apk "../../out/lector-${{ github.run_number }}.apk"
+          else
+            ./gradlew --no-daemon assembleDebug
+            mkdir -p ../../out && cp app/build/outputs/apk/debug/app-debug.apk "../../out/lector-${{ github.run_number }}-debug.apk"
+          fi
+          rm -f "$RUNNER_TEMP/lector-release.jks"
       - uses: actions/upload-artifact@v4
         with:
           name: lector-android-${{ github.run_number }}
           path: out/*.apk
           retention-days: 30
-      - name: Publish a release for Obtainium (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Publish a release for Obtainium (main only, release key only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.key.outputs.signed == 'yes'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -78,4 +97,4 @@ jobs:
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "Lector 0.4.0 (build ${{ github.run_number }})" \
-            --notes "Debug build ${{ github.run_number }} of Lector 0.4.0, from commit ${{ github.sha }}."
+            --notes "Build ${{ github.run_number }} of Lector 0.4.0, from commit ${{ github.sha }}."
