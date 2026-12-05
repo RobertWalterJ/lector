@@ -1,0 +1,64 @@
+# Checks the Chrome extension and builds the Android app on every push.
+# The Android install file (APK) is attached to each run under "Artifacts".
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    name: Chrome extension checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run verify
+
+  android:
+    name: Android app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - name: Install
+        run: |
+          npm ci --ignore-scripts
+          cd mobile && npm ci --ignore-scripts
+      - name: Build the web layer and copy it into the Android project
+        working-directory: mobile
+        run: |
+          npm run build
+          npx cap sync android
+      - name: Build the APK
+        working-directory: mobile/android
+        env:
+          LECTOR_VERSION_CODE: ${{ github.run_number }}
+        run: ./gradlew --no-daemon assembleDebug
+      - name: Name the APK
+        run: |
+          mkdir -p out
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "out/lector-${{ github.run_number }}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lector-android-${{ github.run_number }}
+          path: out/*.apk
+          retention-days: 30
