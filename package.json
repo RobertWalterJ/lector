@@ -1,8 +1,8 @@
 {
-  "name": "openread-tts",
+  "name": "lector",
   "version": "0.1.0",
   "private": true,
-  "description": "Private, on-device read-aloud for Chrome.",
+  "description": "Private, on-device read-aloud for Chrome and Android.",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {

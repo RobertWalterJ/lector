@@ -226,3 +226,13 @@ Both model hashes matched the repository listing's; the small files were hashed 
 - **No Canadian voices exist** in rhasspy/piper-voices (the en/ folder has only en_GB and en_US).
 
 **Speed, in a browser, one thread, processor only.** When the computer was quiet, all three voices measured the same within noise: Joe 0.30 to 0.32 times real time, Cori 0.29 to 0.30, Alba 0.30 to 0.31 (model load 1.2 to 1.7 s). When other programs were busy on this computer (the user's own background applications) the same voices measured 0.6 to 0.9, with single readings of 1.0 to 1.8 (Alba and Cori). So these voices keep ahead of speech on an idle computer with plenty to spare, but a busy one can fall behind, which is what the slow-reading notice is for. The earlier ranges in this file (0.42 to 0.86) were taken in that busy state. In Node (a different, slower build of the runtime), Cori 0.32, Joe 0.48, Alba 0.61.
+
+---
+
+# Name: Lector (2026-12-05)
+
+Robert chose **Lector** over the working name OpenRead, to match his other app names (one word for what the app does). A lector is the person who reads aloud to others. Changed: `APP_NAME` and `appName` (the only two places the interface name lives), the package name, the README title and the project addresses (`github.com/RobertWalterJ/lector`, a private repository). The spec files keep their OpenRead file names as a record. The Chrome extension's id is set by Chrome from its install path, so an unpacked copy keeps working; reload it once to see the new name.
+
+# Tests need Node 24 or newer (2026-12-05)
+
+Node 22 fails 21 pronunciation-pack tests: it does not support regular-expression modifiers such as `(?-i:...)`, which the case-sensitive rules use. Chrome (125 and later) and the Android WebView support them, so the extension and the app are unaffected. Run the checks with Node 24 (`npx -p node@24 -- npm run verify` if the installed Node is older).

@@ -2,7 +2,7 @@
 // Single source for every shared value (spec v6, section 4). No value is written twice.
 
 // The product name is a working name. It lives here and in _locales/en/messages.json only.
-export const APP_NAME = 'OpenRead';
+export const APP_NAME = 'Lector';
 
 export const MIN_CHROME_VERSION = 142;
 
@@ -67,10 +67,10 @@ export const STORAGE_KEYS = Object.freeze({
 
 export const URLS = Object.freeze({
   SHORTCUTS: 'chrome://extensions/shortcuts',
-  ISSUES: 'https://github.com/OWNER/openread-tts/issues',
-  SOURCE: 'https://github.com/OWNER/openread-tts',
-  SECURITY: 'https://github.com/OWNER/openread-tts/security/policy',
-  ACCESSIBILITY: 'https://github.com/OWNER/openread-tts/blob/main/docs/accessibility.md',
+  ISSUES: 'https://github.com/RobertWalterJ/lector/issues',
+  SOURCE: 'https://github.com/RobertWalterJ/lector',
+  SECURITY: 'https://github.com/RobertWalterJ/lector/security/policy',
+  ACCESSIBILITY: 'https://github.com/RobertWalterJ/lector/blob/main/docs/accessibility.md',
 });
 
 // Hosts permitted for network use. Empty in Phase 1: nothing opens a connection.

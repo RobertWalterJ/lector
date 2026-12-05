@@ -54,7 +54,7 @@ const PINNED = 'https://huggingface.co';
 // host still fails.
 const SPEECH_LIBRARY_DOC_HOSTS = new Set(['web.dev']); // onnxruntime-web: a link in an error message about threads
 
-const ALLOWED = [/^https?:\/\/www\.w3\.org\//, /^https:\/\/github\.com\/OWNER\//, /^chrome:\/\/extensions\/shortcuts/, { test: (u) => REVIEWED.has(u) }];
+const ALLOWED = [/^https?:\/\/www\.w3\.org\//, /^https:\/\/github\.com\/RobertWalterJ\/lector\b/, /^chrome:\/\/extensions\/shortcuts/, { test: (u) => REVIEWED.has(u) }];
 const SPEECH_WORKERS = ['piper-worker.js'];
 const found = new Map();
 for (const f of files.filter((x) => x.endsWith('.js'))) {

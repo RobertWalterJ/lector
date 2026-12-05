@@ -1,6 +1,6 @@
-# OpenRead (working name)
+# Lector
 
-Private, on-device read-aloud for Chrome, for dyslexic readers and anyone who reads better by listening. It reads web pages and selected text aloud in a clean reader view, highlighting each sentence (and each word, where the voice supports it) as it goes.
+Private, on-device read-aloud for Chrome and Android, for dyslexic readers and anyone who reads better by listening. It reads web pages and selected text aloud in a clean reader view, highlighting each sentence (and each word, where the voice supports it) as it goes.
 
 - **Private.** Nothing you read leaves your computer. No accounts, no analytics. The only network use is the one-time, hash-verified download of the Natural voice, when you ask for it.
 - **Complete.** It reads every word. It never summarizes, paraphrases, translates or rewrites.
