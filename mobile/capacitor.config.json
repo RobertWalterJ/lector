@@ -1,0 +1,13 @@
+{
+  "appId": "io.github.robertwalterj.lector",
+  "appName": "Lector",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": true
+  },
+  "plugins": {
+    "CapacitorHttp": { "enabled": false }
+  }
+}

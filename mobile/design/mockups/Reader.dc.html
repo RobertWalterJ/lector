@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenRead reader</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#2F4FA3}a:hover{color:#1F3A80}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #FFFFFF; font-family: 'Atkinson Hyperlegible', system-ui, sans-serif; color: #1D2433; display: flex; flex-direction: column">
+  <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 8px 4px">
+    <a href="Main.dc.html" aria-label="Back to home" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; color: #1D2433">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>
+    </a>
+    <span style="font-size: 14px; color: #4A5468">citysteps.substack.com</span>
+    <button aria-label="More" style="width: 44px; height: 44px; border: none; background: transparent; display: flex; align-items: center; justify-content: center; color: #1D2433">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="12" cy="19" r="1.8"></circle></svg>
+    </button>
+  </div>
+
+  <div style="flex-grow: 1; overflow: hidden; padding: 8px 28px 0">
+    <h1 style="margin: 0 0 6px; font-size: 26px; line-height: 1.25; font-weight: 700">Why the corner store still matters</h1>
+    <div style="font-size: 14px; color: #4A5468; margin-bottom: 22px">9 min left</div>
+    <p style="margin: 0 0 18px; font-size: {{textSize}}px; line-height: 1.7; color: #8A93A5">The corner store is the smallest unit of a walkable neighbourhood. It sells milk and lottery tickets, but it also keeps a street watched and a block awake.</p>
+    <p style="margin: 0 0 18px; font-size: {{textSize}}px; line-height: 1.7"><span style="background: {{lamp}}; border-radius: 6px; padding: 3px 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone">Most zoning still treats a shop on a residential street as an <span style="color: #2F4FA3; font-weight: 700; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 4px">exception</span> to be argued for, one application at a time.</span> That is slowly changing across Ontario.</p>
+    <p style="margin: 0; font-size: {{textSize}}px; line-height: 1.7">Toronto now permits small shops on major streets in its neighbourhoods, and other cities are watching how it goes.</p>
+  </div>
+
+  <div style="border-top: 1px solid #EEF0F4; background: #FFFFFF; padding: 12px 20px 24px; display: flex; flex-direction: column; gap: 12px">
+    <div style="display: flex; align-items: center; gap: 10px; font-size: 12px; color: #4A5468">
+      <span>Sentence 14 of 61</span>
+      <div style="flex-grow: 1; height: 4px; border-radius: 2px; background: #EEF0F4"><div style="width: 23%; height: 4px; border-radius: 2px; background: #2F4FA3"></div></div>
+    </div>
+    <div style="display: flex; align-items: center; justify-content: space-between">
+      <button aria-label="Speed, 1.0 times" style="min-width: 60px; height: 44px; border: 1px solid #D9DDE5; border-radius: 22px; background: #FFFFFF; font-size: 15px; color: #1D2433">1.0×</button>
+      <button aria-label="Previous sentence" style="width: 52px; height: 52px; border: none; background: transparent; color: #1D2433; display: flex; align-items: center; justify-content: center">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 5v14M18 6l-8 6 8 6z"></path></svg>
+      </button>
+      <button aria-label="Pause" style="width: 72px; height: 72px; border: none; border-radius: 36px; background: #2F4FA3; color: #FFFFFF; display: flex; align-items: center; justify-content: center">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"></rect><rect x="14" y="5" width="4" height="14" rx="1"></rect></svg>
+      </button>
+      <button aria-label="Next sentence" style="width: 52px; height: 52px; border: none; background: transparent; color: #1D2433; display: flex; align-items: center; justify-content: center">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 5v14M6 6l8 6-8 6z"></path></svg>
+      </button>
+      <a href="Voice.dc.html" aria-label="Voice and look" style="min-width: 60px; height: 44px; border: 1px solid #D9DDE5; border-radius: 22px; display: flex; align-items: center; justify-content: center; text-decoration: none; color: #1D2433; font-size: 15px; font-weight: 700; box-sizing: border-box">Aa</a>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"lamp":{"editor":"color","default":"#FFE2A1","options":["#FFE2A1","#D7E6FF","#D6F0DD","#F9D9E4"]},"textSize":{"editor":"range","default":20,"min":16,"max":28,"step":1,"unit":"px"},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+return { lamp: this.props.lamp ?? '#FFE2A1', textSize: this.props.textSize ?? 20 };
+}
+}
+</script>
+</body>
+</html>
