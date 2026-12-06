@@ -58,6 +58,7 @@ import { openShareSheet, durationLabel, textWithSource } from './ui/share-sheet.
 import { openShelfEditor, openShelfPicker } from './ui/shelf-sheets.js';
 import { haptic } from './ui/controls.js';
 import { pageChanged, skipsIn } from './lib/sound-cues.js';
+import { skipLabel, skipTarget } from './lib/skip.js';
 import { sound } from './lib/sound.js';
 
 const ShareIn = registerPlugin('ShareIn');
@@ -199,11 +200,7 @@ const reader = createReader({
   },
   onPageBlank: () => reader.setFocus(!reader.focus),
   onPageAway: (away) => reader.setAway(away),
-  onSpeed: () => {
-    const at = SPEED.PRESETS.reduce((best, v, i) => (Math.abs(v - controller.speed) < Math.abs(SPEED.PRESETS[best] - controller.speed) ? i : best), 0);
-    setSpeed(SPEED.PRESETS[(at + 1) % SPEED.PRESETS.length]);
-  },
-  onSleep: () => openSleep(),
+  onSkip: (dir) => skipBy(dir),
   onReturn: () => (reader.mode === 'pages' ? reader.pages.returnToCurrent() : reader.mode === 'book' ? reader.book.returnToCurrent() : surface.returnToCurrent()),
   onRetry: () => retryFn?.(),
   onSeek: (i) => goTo(i),
@@ -271,6 +268,7 @@ function applyAllPrefs() {
   for (const k of ['--read-ls', '--read-ws']) reader.reading.style.setProperty(k, reader.el.style.getPropertyValue(k));
 }
 applyAllPrefs();
+reader.setSkip(prefs.skipBy);
 reader.setSpeed(controller.speed);
 phoneDark.addEventListener?.('change', () => { if (prefs.followDark) applyAllPrefs(); });
 
@@ -278,6 +276,7 @@ function applyPrefsPatch(patch) {
   const before = prefs;
   prefs = updatePrefs(patch);
   applyAllPrefs();
+  if ('skipBy' in patch) reader.setSkip(prefs.skipBy);
   if ('paragraphPauseMs' in patch) controller.setParagraphPause(prefs.paragraphPauseMs);
   if ('keepThirtyDays' in patch) {
     history.setMaxAge(prefs.keepThirtyDays ? 30 : Infinity);
@@ -1329,6 +1328,30 @@ controller.on('error', ({ code }) => {
   toast(code === 'voice-unavailable' ? 'No voice is available. Install one in Android Settings, then come back.' : "Couldn't read aloud just now. Try again.");
 });
 
+// ---- skip back and forward ------------------------------------------------------------------------
+// How long the current sentence has been heard, so "back" can restart a long sentence you are well into.
+let heardMs = 0;
+let heardSince = 0;
+const heardNow = () => heardMs + (heardSince ? Date.now() - heardSince : 0);
+controller.on('position', () => { heardMs = 0; heardSince = controller.state === STATES.PLAYING ? Date.now() : 0; });
+controller.on('state', (s) => {
+  if (s === STATES.PLAYING) { if (!heardSince) heardSince = Date.now(); } else if (heardSince) { heardMs += Date.now() - heardSince; heardSince = 0; }
+});
+
+/** Skips by the setting in Settings (5 or 10 seconds, or 2 sentences). direction is -1 or 1. */
+function skipBy(direction) {
+  const doc = controller.doc;
+  if (!doc?.sentences.length) return;
+  const to = skipTarget(doc.sentences, controller.index, direction, prefs.skipBy, { rate: controller.speed, elapsedMs: heardNow() });
+  goTo(to);
+  announceSkip(direction);
+}
+function announceSkip(direction) {
+  try { reader.announce(`${skipLabel(prefs.skipBy, direction)}. Now at sentence ${controller.index + 1}.`); } catch { /* announcing never breaks reading */ }
+}
+// Lock screen, headphones and car controls: the phone reader asks, and the same helper answers.
+controller.on('skip', ({ direction }) => skipBy(direction));
+
 /** Moves to a sentence and brings it into view, whether or not it is playing. */
 function goTo(i) {
   const doc = controller.doc;
@@ -1576,6 +1599,7 @@ function openOverflow() {
       currentId ? { icon: 'shelf', label: 'Shelves and status', onSelect: () => openShelves([currentId]) } : null,
       exporter.supported ? { icon: 'voice', label: 'Export as audiobook', detail: 'One audio file, with chapters.', onSelect: () => exportAudiobook() } : null,
       controller.kind === 'native' ? { icon: 'voice', label: 'Voice', onSelect: () => openVoices() } : null,
+      { icon: 'timer', label: 'Sleep timer', detail: sleep ? (sleep.section !== undefined ? 'Pauses at the end of the section.' : 'Running.') : 'Off', onSelect: () => openSleep() },
       { icon: 'focus', label: 'Hide the bars', detail: 'Tap the space around the text to bring them back.', onSelect: () => reader.setFocus(true) },
       hasNotes ? { icon: 'aside', label: 'What was set aside', onSelect: () => openSetAside() } : null,
       { icon: 'graduation', label: 'Academic mode', detail: 'Skips citations, bracketed numbers and web addresses.', switch: { value: academic, onChange: (on) => setAcademic(on) } },

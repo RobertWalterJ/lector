@@ -9,10 +9,11 @@ import { createScrubber } from './scrubber.js';
 import { createPageView } from './page-view.js';
 import { createBookPane } from './book-pane.js';
 import { wordSpacingFor } from '../lib/prefs.js';
+import { skipLabel, skipSeconds } from '../lib/skip.js';
 
 /**
  * @param {{onBack: () => void, onQuick: () => void, onMore: () => void, onPlay: () => void, onPrev: () => void, onNext: () => void,
- *          onSpeed: () => void, onSleep: () => void, onReturn: () => void, onRetry: () => void,
+ *          onSkip: (direction: -1 | 1) => void, onReturn: () => void, onRetry: () => void,
  *          onSeek: (i: number) => void, previewFor: (i: number) => string,
  *          onPrevSection: () => void, onNextSection: () => void,
  *          onPageTap: (blockIndex: number, offset: number) => void, onPageBlank: () => void, onPageAway: (away: boolean) => void,
@@ -70,10 +71,25 @@ export function createReader(cb) {
   };
   const prevBtn = skipButton('Previous sentence', 'Press and hold for the previous section.', () => cb.onPrev(), () => cb.onPrevSection());
   const nextBtn = skipButton('Next sentence', 'Press and hold for the next section.', () => cb.onNext(), () => cb.onNextSection());
+  // Skip by a little time (or two sentences): a circular arrow with the amount inside.
+  const timeSkip = (direction) => {
+    const num = h('span', { class: 'skip-num', attrs: { 'aria-hidden': 'true' } });
+    const btn = h('button', { class: 'icon-btn transport-time', attrs: { type: 'button' }, on: { click: () => { haptic(8); cb.onSkip(direction); } } },
+      icon(direction < 0 ? 'skipBack' : 'skipFwd', 30), num);
+    return { btn, num };
+  };
+  const skipBack = timeSkip(-1);
+  const skipFwd = timeSkip(1);
+  function paintSkip(setting) {
+    const sec = skipSeconds(setting);
+    for (const [s, dir] of [[skipBack, -1], [skipFwd, 1]]) {
+      s.btn.setAttribute('aria-label', skipLabel(setting, dir));
+      s.btn.classList.toggle('is-sentences', !sec);
+      s.num.textContent = sec ? String(sec) : '2';
+    }
+  }
+  paintSkip('10s');
   const playBtn = h('button', { class: 'play-btn', attrs: { type: 'button', 'aria-label': 'Play' }, on: { click: () => { haptic(6); cb.onPlay(); } } });
-  const speedBtn = h('button', { class: 'chip speed-chip', attrs: { type: 'button' }, on: { click: () => { haptic(4); cb.onSpeed(); } } });
-  const sleepLabel = h('span', { class: 'sleep-label' });
-  const sleepBtn = h('button', { class: 'chip sleep-chip', attrs: { type: 'button', 'aria-label': 'Sleep timer, off' }, on: { click: () => { haptic(4); cb.onSleep(); } } }, icon('moon', 18), sleepLabel);
   const scrubber = createScrubber({ onSeek: (i) => cb.onSeek(i), previewFor: (i) => cb.previewFor(i) });
   const live = h('div', { class: 'visually-hidden', attrs: { 'aria-live': 'polite', role: 'status' } });
 
@@ -81,9 +97,7 @@ export function createReader(cb) {
     scrubber.el,
     info,
     h('div', { class: 'transport-row' },
-      h('div', { class: 'transport-side' }, sleepBtn),
-      h('div', { class: 'transport-main' }, prevBtn, playBtn, nextBtn),
-      h('div', { class: 'transport-side transport-right' }, speedBtn),
+      h('div', { class: 'transport-main' }, skipBack.btn, prevBtn, playBtn, nextBtn, skipFwd.btn),
     ),
     live,
   );
@@ -97,6 +111,12 @@ export function createReader(cb) {
 
   let playing = false;
   let finished = false;
+  let infoText = '';
+  let sleepNote = '';
+  function paintInfo() {
+    if (finished) return;
+    info.textContent = infoText && sleepNote ? `${infoText} \u00b7 Sleep ${sleepNote}` : infoText;
+  }
   function paintPlay() {
     playBtn.replaceChildren(icon(finished ? 'replay' : playing ? 'pause' : 'play', 32));
     playBtn.setAttribute('aria-label', finished ? 'Read again from the start' : playing ? 'Pause' : 'Play');
@@ -134,10 +154,11 @@ export function createReader(cb) {
       el.classList.toggle('is-focus', on);
     },
     get focus() { return el.classList.contains('is-focus'); },
+    setSkip: paintSkip,
+    /** The sleep timer lives in the More menu now; the reader line shows it while it runs. */
     setSleep(label) {
-      sleepBtn.classList.toggle('is-on', Boolean(label));
-      sleepLabel.textContent = label || '';
-      sleepBtn.setAttribute('aria-label', label ? `Sleep timer, ${label}` : 'Sleep timer, off');
+      sleepNote = label || '';
+      paintInfo();
     },
     setHeader(src, ttl) {
       source.textContent = src || '';
@@ -162,8 +183,8 @@ export function createReader(cb) {
       state.hidden = !status;
       area.classList.toggle('has-state', Boolean(status));
       transport.classList.toggle('is-disabled', Boolean(status));
-      for (const b of [prevBtn, nextBtn, playBtn, speedBtn, sleepBtn, moreBtn]) b.disabled = Boolean(status);
-      if (status) info.textContent = '';
+      for (const b of [skipBack.btn, prevBtn, playBtn, nextBtn, skipFwd.btn, moreBtn]) b.disabled = Boolean(status);
+      if (status) { infoText = ''; info.textContent = ''; }
       if (!status) return;
       if (status.kind === 'loading') {
         state.append(
@@ -197,12 +218,11 @@ export function createReader(cb) {
       const left = minutesLeft <= 0 ? 'Less than a minute left' : `${minutesLeft} min left`;
       scrubber.set(index, total);
       const where = cb.previewFor(index) || `Sentence ${index + 1} of ${total}`;
-      info.textContent = total ? `${where} \u00b7 ${left}` : '';
+      infoText = total ? `${where} \u00b7 ${left}` : '';
+      paintInfo();
     },
-    setSpeed(v) {
-      speedBtn.textContent = `${v.toFixed(1)}×`;
-      speedBtn.setAttribute('aria-label', `Speed ${v.toFixed(1)} times. Tap to change.`);
-    },
+    /** The speed is changed in the Aa menu; nothing on the bar shows it. */
+    setSpeed() {},
     setAway(away) {
       returnPill.hidden = !away;
     },

@@ -8,7 +8,7 @@
 // Voices: ids that start "neural:" are downloadable neural voices; "system:" is the phone's own voice.
 // A bare voice URI from the old engine (what prefs.voiceURI holds today) is treated as a system voice.
 // The plugin's events (see ReaderPlugin.java): sentence {index, audible}, word {index, start, end},
-// state {state: playing|paused|ended|stopped|error}, error {code, index}, voiceProgress {id, phase, done, total}.
+// state {state: playing|paused|ended|stopped|error}, skip {direction: -1|1}, error {code, index}, voiceProgress {id, phase, done, total}.
 // Word offsets are in the SPOKEN text (after pronunciation rules); they are mapped back to the written
 // text here, exactly as the old controller did. For neural voices the word timing is an estimate
 // (a sentence's time shared out by word length); for the phone voice it is real.
@@ -158,6 +158,7 @@ export class NativeReader {
     on('word', (e) => this.#onWord(e));
     on('state', (e) => this.#onState(e));
     on('error', (e) => this.#onError(e));
+    on('skip', (e) => this.#onSkip(e));
     on('voiceProgress', (e) => this.#emit('voice-progress', { ...e, fraction: progressFraction(e) }));
   }
 
@@ -442,6 +443,12 @@ export class NativeReader {
       this.#setState(STATES.IDLE);
       this.#emit('word', null);
     }
+  }
+
+  /** Lock screen, headphones or car asked to skip: the app decides how far (it knows the setting), see main.js. */
+  #onSkip({ direction } = {}) {
+    if (this.#sampling || !this.#doc) return;
+    this.#emit('skip', { direction: Number(direction) < 0 ? -1 : 1 });
   }
 
   #onError({ code, index } = {}) {

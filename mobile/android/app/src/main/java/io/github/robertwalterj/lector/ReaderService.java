@@ -66,6 +66,11 @@ public class ReaderService extends Service {
     static final String ACTION_NEXT = "io.github.robertwalterj.lector.reader.NEXT";
     static final String ACTION_PREV = "io.github.robertwalterj.lector.reader.PREV";
     static final String ACTION_STOP = "io.github.robertwalterj.lector.reader.STOP";
+    static final String ACTION_REWIND = "io.github.robertwalterj.lector.reader.REWIND";
+    static final String ACTION_FORWARD = "io.github.robertwalterj.lector.reader.FORWARD";
+
+    /** Sentences moved by a lock-screen or headphone skip when the web view is asleep and cannot work out the time. */
+    private static final int FALLBACK_SKIP_SENTENCES = 2;
 
     /** Sentences synthesised ahead of the one being heard (neural), and utterances queued ahead (system). */
     private static final int NEURAL_AHEAD = 2;
@@ -80,6 +85,8 @@ public class ReaderService extends Service {
 
     static volatile Events events;
     static volatile ReaderService instance;
+    /** True while the app's web view is running (set by ReaderPlugin). It knows the skip setting and the durations; the service does not. */
+    static volatile boolean webAwake;
 
     public class LocalBinder extends Binder {
         ReaderService service() {
@@ -152,6 +159,8 @@ public class ReaderService extends Service {
             @Override public void onPause() { pause(); }
             @Override public void onSkipToNext() { skip(1); }
             @Override public void onSkipToPrevious() { skip(-1); }
+            @Override public void onRewind() { skipByTime(-1); }
+            @Override public void onFastForward() { skipByTime(1); }
             @Override public void onStop() { stop(); }
         });
         session.setActive(true);
@@ -174,6 +183,10 @@ public class ReaderService extends Service {
             skip(1);
         } else if (ACTION_PREV.equals(action)) {
             skip(-1);
+        } else if (ACTION_REWIND.equals(action)) {
+            skipByTime(-1);
+        } else if (ACTION_FORWARD.equals(action)) {
+            skipByTime(1);
         } else if (ACTION_STOP.equals(action)) {
             stop();
         }
@@ -285,6 +298,23 @@ public class ReaderService extends Service {
 
     void skip(int delta) {
         main.post(() -> seek(index + delta));
+    }
+
+    /**
+     * Rewind / fast-forward from the notification, lock screen, headphones or a car. The web view knows the
+     * skip setting (5 s, 10 s or 2 sentences) and works out the target, so it is asked with a "skip" event.
+     * If the web view is asleep, nothing would answer: move two sentences in this queue instead.
+     */
+    void skipByTime(int direction) {
+        final int dir = direction < 0 ? -1 : 1;
+        main.post(() -> {
+            if (texts.isEmpty()) return;
+            if (webAwake && events != null) {
+                emitRaw("skip", new JSObject().put("direction", dir));
+            } else {
+                seek(index + dir * FALLBACK_SKIP_SENTENCES);
+            }
+        });
     }
 
     void setRate(float speed) {
@@ -1017,7 +1047,8 @@ public class ReaderService extends Service {
         session.setMetadata(md.build());
         boolean playing = "playing".equals(state);
         long actions = PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE | PlaybackStateCompat.ACTION_PLAY_PAUSE
-            | PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS | PlaybackStateCompat.ACTION_STOP;
+            | PlaybackStateCompat.ACTION_SKIP_TO_NEXT | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS | PlaybackStateCompat.ACTION_STOP
+            | PlaybackStateCompat.ACTION_REWIND | PlaybackStateCompat.ACTION_FAST_FORWARD;
         int st = playing ? PlaybackStateCompat.STATE_PLAYING : ("idle".equals(state) ? PlaybackStateCompat.STATE_STOPPED : PlaybackStateCompat.STATE_PAUSED);
         session.setPlaybackState(new PlaybackStateCompat.Builder()
             .setActions(actions)
@@ -1049,12 +1080,14 @@ public class ReaderService extends Service {
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addAction(android.R.drawable.ic_media_previous, "Previous sentence", action(ACTION_PREV, 1))
+            .addAction(android.R.drawable.ic_media_rew, "Skip back", action(ACTION_REWIND, 6))
             .addAction(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
                 playing ? "Pause" : "Play", action(ACTION_TOGGLE, 2))
+            .addAction(android.R.drawable.ic_media_ff, "Skip forward", action(ACTION_FORWARD, 7))
             .addAction(android.R.drawable.ic_media_next, "Next sentence", action(ACTION_NEXT, 3))
             .setStyle(new androidx.media.app.NotificationCompat.MediaStyle()
                 .setMediaSession(session.getSessionToken())
-                .setShowActionsInCompactView(0, 1, 2));
+                .setShowActionsInCompactView(1, 2, 3));
         if (artwork != null) b.setLargeIcon(artwork);
         return b.build();
     }

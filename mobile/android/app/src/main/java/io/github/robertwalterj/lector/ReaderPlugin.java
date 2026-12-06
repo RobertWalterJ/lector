@@ -32,7 +32,7 @@ import org.json.JSONObject;
 
 /**
  * The web layer's door to the reader (see ReaderService) and to the neural voice downloads.
- * JS: registerPlugin('Reader'). Events: sentence {index}, word {index,start,end}, state {state},
+ * JS: registerPlugin('Reader'). Events: sentence {index}, word {index,start,end}, state {state}, skip {direction: -1|1},
  * error {code,index}, voiceProgress {id,pack,phase,done,total}.
  */
 @CapacitorPlugin(
@@ -74,7 +74,26 @@ public class ReaderPlugin extends Plugin {
     }
 
     @Override
+    protected void handleOnStart() {
+        super.handleOnStart();
+        ReaderService.webAwake = true;
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        ReaderService.webAwake = true;
+    }
+
+    @Override
+    protected void handleOnPause() {
+        ReaderService.webAwake = false;
+        super.handleOnPause();
+    }
+
+    @Override
     protected void handleOnDestroy() {
+        ReaderService.webAwake = false;
         ReaderService.events = null;
         installer.shutdownNow();
         try {

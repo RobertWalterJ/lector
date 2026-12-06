@@ -13,6 +13,8 @@ const PATHS = {
   pause: [['rect', { x: 14, y: 4, width: 4, height: 16, rx: 1, fill: 'currentColor' }], ['rect', { x: 6, y: 4, width: 4, height: 16, rx: 1, fill: 'currentColor' }]],
   prev: [['polygon', { points: '19 20 9 12 19 4 19 20', fill: 'currentColor' }], ['line', { x1: 5, x2: 5, y1: 19, y2: 5 }]],
   next: [['polygon', { points: '5 4 15 12 5 20 5 4', fill: 'currentColor' }], ['line', { x1: 19, x2: 19, y1: 5, y2: 19 }]],
+  skipBack: [['path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }], ['path', { d: 'M3 3v5h5' }]],
+  skipFwd: [['path', { d: 'M21 12a9 9 0 1 1-3-6.7L21 8' }], ['path', { d: 'M21 3v5h-5' }]],
   replay: [['path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }], ['path', { d: 'M3 3v5h5' }]],
   x: [['path', { d: 'M18 6 6 18' }], ['path', { d: 'm6 6 12 12' }]],
   check: [['path', { d: 'M20 6 9 17l-5-5' }]],

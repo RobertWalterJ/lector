@@ -366,3 +366,17 @@ describe('NativeReader', () => {
     expect(plugin.calls.filter((c) => c[0] === 'load')[1][1].start).toBe(2);
   });
 });
+
+describe('skip events from the lock screen', () => {
+  it('passes the direction on to the app, and ignores junk', () => {
+    const plugin = new FakePlugin();
+    const r = new NativeReader(plugin);
+    r.setDocument(doc(), 0);
+    const seen = [];
+    r.on('skip', (e) => seen.push(e.direction));
+    plugin.fire('skip', { direction: -1 });
+    plugin.fire('skip', { direction: 1 });
+    plugin.fire('skip', {});
+    expect(seen).toEqual([-1, 1, 1]);
+  });
+});

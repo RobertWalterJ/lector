@@ -4,6 +4,7 @@ import { h } from '../../../src/shared/dom.js';
 import { PACING, READER, SPEED } from '../../../src/constants.js';
 import { applyReadingStyle } from '../../../src/reader/reading-surface.js';
 import { LETTER_SPACING, wordSpacingFor } from '../lib/prefs.js';
+import { sanitizeSkip } from '../lib/skip.js';
 import { LAB, VOLS, sound } from '../lib/sound.js';
 import { detent, segmented, switchControl } from './controls.js';
 import { icon } from './icons.js';
@@ -127,6 +128,7 @@ export function createSettings(cb) {
     // Reading
     const speed = segmented({ label: 'Speed', options: SPEED.PRESETS.map((v) => ({ value: v, label: `${v.toFixed(1)}×`, aria: `${v.toFixed(1)} times` })), value: cb.getSpeed(), onChange: (v) => cb.onSpeed(v) });
     const pdfView = segmented({ label: 'Open PDFs and books as', options: [{ value: 'text', label: 'Text' }, { value: 'pages', label: 'Pages' }], value: prefs.pdfView === 'pages' ? 'pages' : 'text', onChange: (v) => apply({ pdfView: v }) });
+    const skipBy = segmented({ label: 'Skip by', options: [{ value: '5s', label: '5 seconds' }, { value: '10s', label: '10 seconds' }, { value: '2s', label: '2 sentences' }], value: sanitizeSkip(prefs.skipBy), onChange: (v) => apply({ skipBy: v }) });
     const pause = segmented({ label: 'Pause between paragraphs', options: PAUSES, value: PAUSES.reduce((b, p) => (Math.abs(p.value - prefs.paragraphPauseMs) < Math.abs(b.value - prefs.paragraphPauseMs) ? p : b)).value, onChange: (v) => apply({ paragraphPauseMs: v }) });
 
     // Page
@@ -176,6 +178,8 @@ export function createSettings(cb) {
             switchRow('Academic mode for PDFs', 'Skips citations, bracketed numbers and web addresses while reading.', 'academicPdf')),
           h('p', { class: 'set-sub', text: 'Open PDFs and books as' }), pdfView,
           h('p', { class: 'view-note', text: 'Pages shows the real page when the file is saved on this phone. You can switch any time in the Aa menu.' }),
+          h('p', { class: 'set-sub', text: 'Skip by' }), skipBy,
+          h('p', { class: 'view-note', text: 'The skip buttons beside play, and the skip buttons on your lock screen and headphones.' }),
           h('p', { class: 'set-sub', text: 'Pause between paragraphs' }), pause),
         section('Page',
           preview,

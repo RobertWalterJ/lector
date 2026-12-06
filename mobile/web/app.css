@@ -165,10 +165,13 @@ h2.block, h3.block, h4.block, h5.block, h6.block { font-size: 1.15em; font-weigh
 }
 .transport.is-disabled { opacity: .5; }
 .transport-info { text-align: center; font-size: 14px; color: var(--ink-600); min-height: 20px; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
-.transport-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
-.transport-main { display: flex; align-items: center; gap: 12px; }
-.transport-right { display: flex; justify-content: flex-end; }
-.transport-skip { width: 52px; height: 52px; border-radius: 50%; }
+.transport-row { display: flex; justify-content: center; align-items: center; }
+.transport-main { display: flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; }
+.transport-skip { width: 48px; height: 48px; border-radius: 50%; }
+.transport-time { position: relative; width: 48px; height: 48px; border-radius: 50%; }
+.transport-time svg { grid-area: 1 / 1; }
+.skip-num { grid-area: 1 / 1; font-size: 11px; font-weight: 700; line-height: 1; margin-top: 1px; font-variant-numeric: tabular-nums; pointer-events: none; }
+.transport-time.is-sentences .skip-num::after { content: ''; display: block; width: 8px; height: 2px; margin: 1px auto 0; border-radius: 1px; background: currentColor; }
 .play-btn {
   width: 72px; height: 72px; display: inline-grid; place-items: center; border: 2px solid var(--accent); border-radius: 50%;
   background: var(--accent); color: var(--on-accent); box-shadow: 0 3px 0 0 var(--press-shadow);
@@ -388,10 +391,6 @@ button.action-row:disabled { opacity: .4; }
 .pill-return { bottom: 16px; }
 .transport { padding-top: 6px; }
 .transport-info { margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 8px; }
-.transport-side { display: flex; align-items: center; }
-.sleep-chip { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 52px; padding: 0 10px; }
-.sleep-chip.is-on { border-color: var(--accent); color: var(--accent); }
-.sleep-label { font-size: 13px; }
 
 .scrubber { position: relative; height: 44px; margin: 0 2px; display: flex; align-items: center; touch-action: none; cursor: pointer; border-radius: var(--r-control); }
 .scrub-track { position: relative; display: block; width: 100%; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }

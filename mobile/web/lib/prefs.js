@@ -6,6 +6,7 @@
 // validated here and saved beside it in the same record.
 import { sanitizePrefs } from '../../../src/shared/storage.js';
 import { PREF_DEFAULTS } from '../../../src/constants.js';
+import { DEFAULT_SKIP, sanitizeSkip } from './skip.js';
 
 export const PREFS_KEY = 'lector-prefs';
 
@@ -19,6 +20,7 @@ export const EXTRA_DEFAULTS = Object.freeze({
   keepThirtyDays: true,
   librarySort: 'recent',
   pdfView: 'text',
+  skipBy: DEFAULT_SKIP,
 });
 
 /** Android starts brighter than the extension: white page, slightly larger text. */
@@ -36,6 +38,7 @@ export function sanitizeExtras(input) {
     keepThirtyDays: bool(p.keepThirtyDays, d.keepThirtyDays),
     librarySort: p.librarySort === 'title' ? 'title' : 'recent',
     pdfView: p.pdfView === 'pages' ? 'pages' : 'text',
+    skipBy: sanitizeSkip(p.skipBy),
   };
 }
 
