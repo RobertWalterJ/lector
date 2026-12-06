@@ -177,7 +177,7 @@ export function createUpdater({ plugin, storage = globalThis.localStorage, now =
       if (!plugin || !s.update || s.busy) return false;
       set({ busy: 'installing', progress: null, error: '' });
       try {
-        await plugin.install({ assetId: s.update.assetId });
+        await plugin.install({ assetId: String(s.update.assetId) }); // a string, so the number survives the bridge whatever its size
         set({ busy: '', progress: undefined });
         return true;
       } catch (e) {

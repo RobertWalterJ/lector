@@ -211,8 +211,16 @@ public class UpdaterPlugin extends Plugin {
             call.reject("No GitHub pass saved.", "no-token");
             return;
         }
-        final Long id = call.getLong("assetId");
-        if (id == null || id <= 0) {
+        // The bridge hands a JS number over as an Integer when it fits in 32 bits, and getLong() then
+        // returns null. Read it as any Number, or as a string, instead.
+        final Object raw = call.getData().opt("assetId");
+        long parsed = 0;
+        if (raw instanceof Number) parsed = ((Number) raw).longValue();
+        else if (raw instanceof String) {
+            try { parsed = Long.parseLong(((String) raw).trim()); } catch (NumberFormatException ignored) { parsed = 0; }
+        }
+        final long id = parsed;
+        if (id <= 0) {
             call.reject("no file id " + call.getData().opt("assetId"), "failed");
             return;
         }
