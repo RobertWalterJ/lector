@@ -339,8 +339,8 @@ export function createLibrary(cb) {
     return h('button', { class: 'row-card', attrs: { type: 'button' }, on: { click: () => cb.onGetBook() } },
       h('span', { class: 'action-icon' }, icon('external', 22)),
       h('span', { class: 'action-text' },
-        h('span', { class: 'action-label', text: 'Get a book from Play Books' }),
-        h('span', { class: 'action-detail', text: 'Opens your Play Books library in Chrome. Pick a book, tap \u22EE then Export, and choose EPUB or PDF. It opens straight in Lector.' })));
+        h('span', { class: 'action-label', text: 'Bring in a book from Play Books' }),
+        h('span', { class: 'action-detail', text: 'On a computer, open play.google.com/books, choose a book\u2019s \u22EE menu, then Export as EPUB. Save it to Google Drive, then open it in Lector from Drive. Only books without copy protection can be exported.' })));
   }
   function paintDisconnected() {
     booksPanel.replaceChildren(

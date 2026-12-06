@@ -18,6 +18,14 @@ const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingm
 
 const startsWith = (bytes, sig, at = 0) => sig.every((v, i) => bytes[at + i] === v);
 
+/** An Adobe content server message (.acsm): a small XML ticket for a copy-protected book, not the book. */
+export function isAcsm(bytes, name = '', mime = '') {
+  if (/\.acsm$/i.test(name) || /vnd\.adobe\.adept\+xml/i.test(mime)) return true;
+  if (bytes.length > 64 * 1024) return false;
+  const head = new TextDecoder('utf-8').decode(bytes.subarray(0, 2048));
+  return /<fulfillmentToken\b/.test(head);
+}
+
 /** @returns {'pdf'|'zip'|'text'|''} what the bytes say, not what the name says */
 export function sniffBytes(bytes) {
   const head = bytes.subarray(0, 1024);
@@ -91,6 +99,7 @@ export async function openDocument(bytes, { name = '', mime = '', onProgress, re
   if (bytes.length > MAX_FILE_BYTES) throw new DocumentError('too-big');
   if (!bytes.length) throw new DocumentError('no-text');
 
+  if (isAcsm(bytes, name, mime)) throw new DocumentError('drm');
   const sniffed = sniffBytes(bytes);
   const byName = sniffName(name, mime);
   const fileTitle = cleanText(name.replace(/\.[^.]+$/, '')).slice(0, LIMITS.MAX_TITLE_CHARS);

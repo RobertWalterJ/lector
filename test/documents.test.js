@@ -481,3 +481,14 @@ describe('limits', () => {
     await rejects(open(big, { name: 'bomb.docx' }), 'too-big');
   });
 });
+
+describe('Adobe .acsm tickets', () => {
+  const ticket = strToU8('<?xml version="1.0"?><fulfillmentToken xmlns="http://ns.adobe.com/adept"><resource>x</resource></fulfillmentToken>');
+  it('are reported as protected books, by content', async () => {
+    await expect(openDocument(ticket, { name: 'book' })).rejects.toMatchObject({ code: 'drm' });
+  });
+  it('are reported as protected books, by name or type', async () => {
+    await expect(openDocument(strToU8('hello'), { name: 'Book.acsm' })).rejects.toMatchObject({ code: 'drm' });
+    await expect(openDocument(strToU8('hello'), { mime: 'application/vnd.adobe.adept+xml' })).rejects.toMatchObject({ code: 'drm' });
+  });
+});

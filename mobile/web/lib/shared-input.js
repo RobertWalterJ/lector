@@ -24,6 +24,19 @@ export function interpretShared(input) {
   return { kind: 'text', text, title: subject || firstWords(text) };
 }
 
+const PLAY_BOOKS_RE = /\bhttps?:\/\/(?:play\.google\.com\/store\/books|books\.google\.[a-z.]+\/|play\.google\.com\/books\/)/i;
+const PLAY_BOOKS_QUOTE_RE = /\bExcerpt from\b[^\n]*\bThis material may be protected by copyright\b/i;
+
+/**
+ * True when what was shared came from the Play Books app: a link to the book's store page (Play Books
+ * sends only a short quote plus that link, never the book), or the app's "Excerpt from ..." wording.
+ */
+export function isPlayBooksShare(input) {
+  const text = String(input?.text ?? '');
+  const subject = String(input?.subject ?? '');
+  return PLAY_BOOKS_RE.test(text) || PLAY_BOOKS_RE.test(subject) || PLAY_BOOKS_QUOTE_RE.test(text);
+}
+
 export function isWebUrl(s) {
   try {
     const u = new URL(s);

@@ -4,6 +4,22 @@ import { h } from '../../../src/shared/dom.js';
 import { icon } from './icons.js';
 import { openSheet } from './sheet.js';
 
+/** Shown when something shared from the Play Books app arrives: it is a short quote, not the book. */
+export function openPlayBooksNotice({ onAnyway, anywayLabel = 'Read the quote anyway' }) {
+  return openSheet({
+    title: 'That is only a quote',
+    small: true,
+    build(body, api) {
+      body.append(
+        h('p', { class: 'about-text', text: 'Play Books shares only a short quote, not the book. To read a whole book in Lector, export it on a computer (see + then Bring in a book from Play Books).' }),
+        h('div', { class: 'sheet-actions' },
+          h('button', { class: 'btn btn-primary btn-block', attrs: { type: 'button' }, on: { click: () => api.close() } }, h('span', { text: 'Got it' })),
+          h('button', { class: 'btn btn-secondary btn-block', attrs: { type: 'button' }, on: { click: () => { api.close(); onAnyway(); } } }, h('span', { text: anywayLabel }))),
+      );
+    },
+  });
+}
+
 export const ACCEPT = '.pdf,.epub,.docx,.txt,.md,application/pdf,application/epub+zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain';
 
 /**
@@ -50,7 +66,7 @@ export function openAddSheet(cb) {
         h('ul', { class: 'action-list' },
           rowOf('file', 'Open a document', 'PDF, EPUB, Word or a text file', cb.onPickFile),
           rowOf('clipboard', 'Read what I copied', 'Reads a link or text from your clipboard', cb.onReadClipboard),
-          rowOf('external', 'Get a book from Play Books', 'Opens Play Books in Chrome. Export a book as EPUB or PDF and it opens in Lector.', cb.onGetBook),
+          rowOf('external', 'Bring in a book from Play Books', 'On a computer, open play.google.com/books, choose a book\u2019s \u22EE menu, then Export as EPUB. Save it to Google Drive, then open it in Lector from Drive. Only books without copy protection can be exported.', cb.onGetBook),
           cb.booksConnected
             ? rowOf('book', 'Your Play Books library', 'Free and uploaded books you can read here', cb.onShowBooks)
             : rowOf('book', 'Connect Google Play Books', 'Shows your whole library, but needs one-time setup', cb.onConnect)),

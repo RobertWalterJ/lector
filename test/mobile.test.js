@@ -3,7 +3,7 @@
 // his Android phone, opened from Chrome's Share menu, with recent items kept about a month.
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi } from 'vitest';
-import { interpretShared, firstWords } from '../mobile/web/lib/shared-input.js';
+import { interpretShared, firstWords, isPlayBooksShare } from '../mobile/web/lib/shared-input.js';
 import { articleFromHtml, fetchArticle, pdfNameOf, ArticleError } from '../mobile/web/lib/article.js';
 import { runPdfWorker } from '../mobile/web/lib/documents.js';
 import { NativeTtsEngine } from '../mobile/web/lib/native-tts-engine.js';
@@ -337,5 +337,18 @@ describe('phone-only settings', () => {
     expect(effectivePrefs(p, true).background).toBe('night');
     expect(effectivePrefs(p, false).background).toBe('white');
     expect(effectivePrefs({ ...p, followDark: false }, true).background).toBe('white');
+  });
+});
+
+describe('Play Books shares', () => {
+  it('spots a store link in the text or subject', () => {
+    expect(isPlayBooksShare({ text: '"It was the best of times" https://play.google.com/store/books/details?id=abc' })).toBe(true);
+    expect(isPlayBooksShare({ text: 'x', subject: 'https://books.google.com/books?id=1' })).toBe(true);
+    expect(isPlayBooksShare({ text: 'Excerpt from Dune. This material may be protected by copyright.' })).toBe(true);
+  });
+  it('leaves ordinary links and text alone', () => {
+    expect(isPlayBooksShare({ text: 'https://www.cbc.ca/news/story' })).toBe(false);
+    expect(isPlayBooksShare({ text: 'A paragraph about books and Google.' })).toBe(false);
+    expect(isPlayBooksShare({})).toBe(false);
   });
 });

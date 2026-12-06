@@ -96,5 +96,5 @@ jobs:
           gh release create "build-${{ github.run_number }}" "out/lector-${{ github.run_number }}.apk" \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "Lector 0.5.0 (build ${{ github.run_number }})" \
-            --notes "Build ${{ github.run_number }} of Lector 0.5.0, from commit ${{ github.sha }}."
+            --title "Lector 0.5.1 (build ${{ github.run_number }})" \
+            --notes "Build ${{ github.run_number }} of Lector 0.5.1, from commit ${{ github.sha }}."

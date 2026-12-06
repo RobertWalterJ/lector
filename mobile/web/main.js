@@ -19,7 +19,7 @@ import { blocksFromText } from '../../src/extractor/blocks.js';
 import general from '../../src/pronunciation/packs/general.json';
 import { NativeTtsEngine } from './lib/native-tts-engine.js';
 import { ArticleError, fetchArticle, hostOf } from './lib/article.js';
-import { interpretShared } from './lib/shared-input.js';
+import { interpretShared, isPlayBooksShare, firstWords } from './lib/shared-input.js';
 import { openFileBytes, DocumentError, typeLabel } from './lib/documents.js';
 import { createHistory, progressOf } from './lib/history.js';
 import { recentShortcuts, trimLabel } from './lib/shortcuts.js';
@@ -36,7 +36,7 @@ import { createLibrary } from './ui/library.js';
 import { createReader } from './ui/reader.js';
 import { closeTop, hasSheet } from './ui/sheet.js';
 import { createSettings, openTextView } from './ui/settings.js';
-import { openAddSheet, ACCEPT } from './ui/add-sheet.js';
+import { openAddSheet, openPlayBooksNotice, ACCEPT } from './ui/add-sheet.js';
 import { openActionList } from './ui/action-list.js';
 import { openContents, currentHeading } from './ui/contents.js';
 import { openSearchSheet } from './ui/search-sheet.js';
@@ -397,8 +397,15 @@ function showError(code, detail, token) {
   showView('reader');
 }
 
+/** A Play Books share read anyway: the quote itself, never the store page behind the link. */
+function quoteOnly(input) {
+  const text = String(input.text ?? '').replace(/\bhttps?:\/\/\S+/gi, '').replace(/[ \t]+\n/g, '\n').trim();
+  return text ? { kind: 'text', text, title: String(input.subject ?? '').trim().slice(0, 300) || firstWords(text) } : null;
+}
+
 async function openShared(input) {
-  const r = interpretShared(input);
+  if (!input.force && isPlayBooksShare(input)) return openPlayBooksNotice({ onAnyway: () => openShared({ ...input, force: true }) });
+  const r = input.force && isPlayBooksShare(input) ? quoteOnly(input) : interpretShared(input);
   if (!r) return;
   if (r.kind === 'text') {
     const blocks = blocksFromText(r.text);
@@ -931,7 +938,8 @@ function openSleep() {
  * back out of the way so Robert lands where he was.
  */
 async function saveForLater(input) {
-  const r = interpretShared(input);
+  if (!input.force && isPlayBooksShare(input)) return openPlayBooksNotice({ anywayLabel: 'Save the quote anyway', onAnyway: () => saveForLater({ ...input, force: true }) });
+  const r = input.force && isPlayBooksShare(input) ? quoteOnly(input) : interpretShared(input);
   if (!r) return;
   const idle = view === 'library' && !(currentId && controller.doc);
   try {
