@@ -288,3 +288,7 @@ Robert asked that Lector never disturb a protected book or lock him out of one t
 - **Detect protection precisely.** EPUB: encrypted content in `encryption.xml` other than font obfuscation, or a rights file (`rights.xml`, `license.lcpl`, `sinf.xml`) or chapters that decode as noise with no readable text. A DRM-free book that merely carries a rights file still opens. PDF: a security handler PDF.js cannot open (Adobe ADEPT and similar) is reported as protected, not broken; a PDF with only an owner password (print or copy limits) still reads.
 - **Say so kindly.** The message explains the book is protected by its publisher and still opens in the app it came from.
 - **Never the default.** Lector offers itself in Android's "Open with" list; it never asks to become the default app for EPUB or PDF.
+
+## Release signing (December 2026)
+
+Releases are signed with Robert's own key, kept only as the GitHub secrets `LECTOR_KEYSTORE_BASE64` and `LECTOR_KEYSTORE_PASSWORD` (alias `lector`), with his backup copy kept privately. The debug key in the repository stays for local test builds only. CI publishes a GitHub Release (which Obtainium follows) only when the release key is present, so a debug-signed build can never reach the phone as an update.
