@@ -30,7 +30,7 @@ describe('shouldCheckNow', () => {
 
 describe('updateErrorCopy', () => {
   it('has plain copy for each code, with no em dashes', () => {
-    for (const c of ['no-token', 'bad-token', 'offline', 'failed', 'needs-permission', 'wrong-signature', 'not-newer']) {
+    for (const c of ['no-token', 'bad-token', 'offline', 'failed', 'check-failed', 'download-failed', 'installer-failed', 'busy', 'needs-permission', 'wrong-signature', 'not-newer']) {
       const t = updateErrorCopy({ code: c });
       expect(t.length).toBeGreaterThan(10);
       expect(t).not.toContain('—');
@@ -38,7 +38,18 @@ describe('updateErrorCopy', () => {
     expect(updateErrorCopy('needs-permission')).toBe('Allow Lector to install updates, then tap Install again.');
     expect(updateErrorCopy({ code: 'bad-token' })).toContain("GitHub didn't accept the pass");
   });
-  it('falls back for unknown errors', () => expect(updateErrorCopy(new Error('boom'))).toBe(updateErrorCopy('failed')));
+  it('falls back for unknown errors, keeping what went wrong', () => {
+    expect(updateErrorCopy(new Error('boom'))).toBe(`${updateErrorCopy('failed')} (Details: boom)`);
+  });
+  it('adds the step detail the plugin reported', () => {
+    const t = updateErrorCopy({ code: 'download-failed', message: 'HTTP 403 at step 1' });
+    expect(t).toContain("didn't finish downloading");
+    expect(t).toContain('(Details: download-failed, HTTP 403 at step 1)');
+    expect(updateErrorCopy({ code: 'offline', message: 'offline' })).toBe(updateErrorCopy('offline'));
+  });
+  it('never says "check" when an install fails', () => {
+    for (const c of ['download-failed', 'installer-failed', 'failed']) expect(updateErrorCopy(c)).not.toMatch(/check/i);
+  });
 });
 
 describe('saved state', () => {

@@ -26,16 +26,27 @@ const COPY = {
   'no-token': 'Paste your GitHub pass first.',
   'bad-token': "GitHub didn't accept the pass. Check it hasn't expired.",
   offline: "Couldn't reach GitHub. Check your connection and try again.",
-  failed: "Couldn't check for updates just now. Try again in a bit.",
+  failed: "Something went wrong with the update. Try again in a bit.",
+  'check-failed': "Couldn't check for updates just now. Try again in a bit.",
+  'download-failed': "The update didn't finish downloading. Tap Install to try again.",
+  'installer-failed': "Android didn't open the installer. Tap Install to try again.",
+  busy: 'An update is already downloading.',
   'needs-permission': 'Allow Lector to install updates, then tap Install again.',
   'wrong-signature': "That update isn't signed with your key, so Lector didn't install it.",
   'not-newer': "That update isn't newer than this version, so Lector didn't install it.",
 };
 
-/** Plain words for an error from the native updater. */
+/**
+ * Plain words for an error from the native updater, followed by the step detail the plugin
+ * reported (for example "HTTP 403 at step 1"), so a failure on the phone can be traced.
+ */
 export function updateErrorCopy(e) {
   const code = typeof e === 'string' ? e : (e?.code ?? e?.message ?? '');
-  return COPY[code] ?? COPY.failed;
+  const plain = COPY[code] ?? COPY.failed;
+  const detail = typeof e === 'object' && typeof e?.message === 'string' ? e.message.trim() : '';
+  const known = Object.hasOwn(COPY, code);
+  const extra = detail && detail !== code ? detail : (known ? '' : String(code || ''));
+  return extra ? `${plain} (Details: ${code && known ? `${code}, ` : ''}${extra.slice(0, 140)})` : plain;
 }
 
 /** The saved choices: {auto, lastCheck, dismissed}. Always returns a valid record. */

@@ -1,6 +1,6 @@
 {
   "name": "lector-android",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "description": "Lector for Android: the shared reading engine in a Capacitor shell.",
   "license": "GPL-3.0-or-later",

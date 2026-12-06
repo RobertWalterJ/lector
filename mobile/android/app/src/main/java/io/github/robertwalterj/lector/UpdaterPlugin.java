@@ -11,6 +11,7 @@ import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.util.Log;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -50,6 +51,12 @@ public class UpdaterPlugin extends Plugin {
     private static final String API = "https://api.github.com/repos/RobertWalterJ/lector/";
     private static final Pattern TAG = Pattern.compile("^build-(\\d+)$");
     private static final int MAX_REDIRECTS = 5;
+    private static final String TAG_LOG = "LectorUpdater";
+
+    private static String describe(Exception e) {
+        String m = e.getMessage();
+        return e.getClass().getSimpleName() + (m == null ? "" : ": " + (m.length() > 120 ? m.substring(0, 120) : m));
+    }
     private static final long PROGRESS_MS = 250;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -62,6 +69,11 @@ public class UpdaterPlugin extends Plugin {
         final String code;
         UpdateException(String code) {
             super(code);
+            this.code = code;
+        }
+        /** detail is shown to the user after the plain message, so a failure can be traced to its step. */
+        UpdateException(String code, String detail) {
+            super(detail);
             this.code = code;
         }
     }
@@ -136,11 +148,13 @@ public class UpdaterPlugin extends Plugin {
             try {
                 call.resolve(runCheck(tok));
             } catch (UpdateException e) {
-                call.reject(e.code, e.code);
+                call.reject(e.getMessage(), e.code);
             } catch (IOException e) {
-                call.reject("offline", "offline");
+                Log.w(TAG_LOG, "check", e);
+                call.reject(describe(e), "offline");
             } catch (Exception e) {
-                call.reject("failed", "failed");
+                Log.w(TAG_LOG, "check", e);
+                call.reject(describe(e), "check-failed");
             }
         });
     }
@@ -150,10 +164,10 @@ public class UpdaterPlugin extends Plugin {
         try {
             int status = c.getResponseCode();
             if (status == 401 || status == 403 || status == 404) throw new UpdateException("bad-token");
-            if (status != 200) throw new UpdateException("failed");
+            if (status != 200) throw new UpdateException("check-failed", "HTTP " + status);
             JSONObject rel = new JSONObject(readAll(c.getInputStream()));
             Matcher m = TAG.matcher(rel.optString("tag_name", ""));
-            if (!m.matches()) throw new UpdateException("failed");
+            if (!m.matches()) throw new UpdateException("check-failed", "odd release name");
             long build = Long.parseLong(m.group(1));
             long current = installedVersionCode();
             JSObject out = new JSObject();
@@ -175,7 +189,7 @@ public class UpdaterPlugin extends Plugin {
                     if (name.equals(want)) break;
                 }
             }
-            if (newer && assetId < 0) throw new UpdateException("failed");
+            if (newer && assetId < 0) throw new UpdateException("check-failed", "no app file in the release");
             expectedSize = size > 0 ? size : -1;
             out.put("available", newer);
             if (newer) {
@@ -199,11 +213,11 @@ public class UpdaterPlugin extends Plugin {
         }
         final Long id = call.getLong("assetId");
         if (id == null || id <= 0) {
-            call.reject("failed", "failed");
+            call.reject("no file id " + call.getData().opt("assetId"), "failed");
             return;
         }
         if (!installing.compareAndSet(false, true)) {
-            call.reject("failed", "failed");
+            call.reject("already installing", "busy");
             return;
         }
         worker.execute(() -> {
@@ -217,14 +231,20 @@ public class UpdaterPlugin extends Plugin {
                     getContext().startActivity(settings);
                     throw new UpdateException("needs-permission");
                 }
-                launchInstaller(apk);
+                try {
+                    launchInstaller(apk);
+                } catch (Exception e) {
+                    throw new UpdateException("installer-failed", describe(e));
+                }
                 JSObject out = new JSObject();
                 out.put("launched", true);
                 call.resolve(out);
             } catch (UpdateException e) {
-                call.reject(e.code, e.code);
+                Log.w(TAG_LOG, "install: " + e.code + " " + e.getMessage());
+                call.reject(e.getMessage(), e.code);
             } catch (Exception e) {
-                call.reject("failed", "failed");
+                Log.w(TAG_LOG, "install failed", e);
+                call.reject(describe(e), "failed");
             } finally {
                 installing.set(false);
             }
@@ -247,7 +267,7 @@ public class UpdaterPlugin extends Plugin {
     private File download(long assetId, String tok) throws Exception {
         File dir = updatesDir();
         deleteUpdates();
-        if (!dir.exists() && !dir.mkdirs()) throw new UpdateException("failed");
+        if (!dir.exists() && !dir.mkdirs()) throw new UpdateException("download-failed", "no room for the file");
         File out = new File(dir, "lector-update.apk");
 
         // First hop carries the pass. The redirect to GitHub's file storage must not.
@@ -259,12 +279,12 @@ public class UpdaterPlugin extends Plugin {
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                     String loc = c.getHeaderField("Location");
                     c.disconnect();
-                    if (loc == null || !loc.startsWith("https://") || ++hops > MAX_REDIRECTS) throw new UpdateException("failed");
+                    if (loc == null || !loc.startsWith("https://") || ++hops > MAX_REDIRECTS) throw new UpdateException("download-failed", "redirect " + status + " at step " + hops);
                     c = open(loc, null, "application/octet-stream");
                     continue;
                 }
-                if (status == 401 || status == 403 || status == 404) throw new UpdateException("bad-token");
-                if (status != 200) throw new UpdateException("failed");
+                if (hops == 0 && (status == 401 || status == 403 || status == 404)) throw new UpdateException("bad-token");
+                if (status != 200) throw new UpdateException("download-failed", "HTTP " + status + " at step " + hops);
                 break;
             }
             long total = c.getContentLengthLong();
@@ -285,7 +305,7 @@ public class UpdaterPlugin extends Plugin {
                 }
             }
             emitProgress(received, total);
-            if (received == 0 || (total > 0 && received != total)) throw new UpdateException("failed");
+            if (received == 0 || (total > 0 && received != total)) throw new UpdateException("download-failed", "got " + received + " of " + total + " bytes");
             return out;
         } catch (UpdateException e) {
             //noinspection ResultOfMethodCallIgnored
@@ -294,7 +314,8 @@ public class UpdaterPlugin extends Plugin {
         } catch (IOException e) {
             //noinspection ResultOfMethodCallIgnored
             out.delete();
-            throw new UpdateException("offline");
+            Log.w(TAG_LOG, "download", e);
+            throw new UpdateException("offline", describe(e));
         } finally {
             c.disconnect();
         }
@@ -328,7 +349,8 @@ public class UpdaterPlugin extends Plugin {
         } catch (Exception e) {
             //noinspection ResultOfMethodCallIgnored
             apk.delete();
-            throw new UpdateException("wrong-signature");
+            Log.w(TAG_LOG, "verify", e);
+            throw new UpdateException("wrong-signature", describe(e));
         }
     }
 
