@@ -93,8 +93,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          VER=$(grep -oP 'versionName "\K[^"]+' mobile/android/app/build.gradle)
           gh release create "build-${{ github.run_number }}" "out/lector-${{ github.run_number }}.apk" \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "Lector 0.6.0 (build ${{ github.run_number }})" \
-            --notes "Build ${{ github.run_number }} of Lector 0.6.0, from commit ${{ github.sha }}."
+            --title "Lector ${VER} (build ${{ github.run_number }})" \
+            --notes "Build ${{ github.run_number }} of Lector ${VER}, from commit ${{ github.sha }}."
