@@ -21,7 +21,6 @@ import general from '../../src/pronunciation/packs/general.json';
 import { NativeTtsEngine } from './lib/native-tts-engine.js';
 import { buildQueue, fromVoiceId, isNeuralVoice, pickController, toVoiceId } from './lib/native-reader.js';
 import { MAX_CLIP_MS, buildSpec, createExporter, estimateSpeechMs, exportErrorCopy, normalizeChapters, sentencesWithinLimit } from './lib/exporter.js';
-import { createCatalogue } from './lib/catalogue.js';
 import { createShelves } from './lib/collections.js';
 import { blobToCoverDataUrl, pdfCoverDataUrl } from './lib/covers.js';
 import { joinScans } from './lib/ocr.js';
@@ -39,7 +38,6 @@ import { createNotes } from './lib/notes.js';
 import { exportBackup, importBackup } from './lib/backup.js';
 import { academicRules } from './lib/academic.js';
 import { findInDocument } from './lib/search.js';
-import { createGoogleBooks } from './lib/google-books.js';
 import { Clipboard } from '@capacitor/clipboard';
 import { createUpdater } from './lib/updates.js';
 import { createLibrary } from './ui/library.js';
@@ -57,7 +55,6 @@ import { toast } from './ui/toast.js';
 import { openVoicesSheet, SAMPLE_TEXT } from './ui/voices-sheet.js';
 import { openProgressSheet } from './ui/progress-sheet.js';
 import { openShareSheet, durationLabel, textWithSource } from './ui/share-sheet.js';
-import { openCatalogueSheet } from './ui/catalogue-sheet.js';
 import { openShelfEditor, openShelfPicker } from './ui/shelf-sheets.js';
 import { haptic } from './ui/controls.js';
 import { pageChanged, skipsIn } from './lib/sound-cues.js';
@@ -65,7 +62,6 @@ import { sound } from './lib/sound.js';
 
 const ShareIn = registerPlugin('ShareIn');
 const FileIn = registerPlugin('FileIn'); // native only: a file shared from another app
-const GoogleAuth = registerPlugin('GoogleAuth'); // native only: Google sign-in for Play Books
 const Updater = registerPlugin('Updater'); // native only: self-update from the private GitHub page
 const Reader = registerPlugin('Reader'); // native only: the reading service (natural voices, lock screen, screen off)
 const Exporter = registerPlugin('Exporter'); // native only: audio files, quote cards, quote videos, the share sheet
@@ -110,9 +106,7 @@ history.setMaxAge(prefs.keepThirtyDays ? 30 : Infinity);
 const notes = createNotes();
 const docCache = createDocCache();
 const fileStore = createFileStore(); // the original PDFs, for Pages view
-const books = createGoogleBooks({ auth: GoogleAuth, http: CapacitorHttp });
 const shelves = createShelves(); // collections, tags and reading state
-const catalogue = createCatalogue({ http: CapacitorHttp });
 let exporter = createExporter(native ? Exporter : null);
 const engine = new NativeTtsEngine(TextToSpeech); // lists the phone's voices, and reads in a browser preview
 // The native reader on the phone; the per-sentence controller in a browser or if the plugin is missing.
@@ -130,7 +124,6 @@ let openToken = 0;
 let retryFn = null;
 let academic = false;
 let keepAlive = false; // reading continues behind the Library (mini player)
-let booksConnected = false;
 let pageMap = buildPageMap(null); // which page each sentence is on (PDFs only)
 let pagesFor = null; // the library item whose PDF or book the page view holds
 let bookOpened = null; // lib/book.js openBook() result for the open book, while its pages are wanted
@@ -174,19 +167,9 @@ const library = createLibrary({
     onOpen: () => showReader(),
     onClose: () => closeMini(),
   },
-  onGetBook: () => openExternal('https://play.google.com/books'),
-  onConnect: () => connectBooks(),
-  onFindBooks: () => openFindBooks(),
   onShelve: (ids) => openShelves(ids),
   onNewShelf: () => newShelf(),
   onManageShelf: (id) => manageShelf(id),
-  loadBooks: async () => {
-    const shelves = await books.shelves();
-    return Promise.all(shelves.slice(0, 8).map(async (shelf) => ({ shelf, volumes: await books.volumes(shelf.id) })));
-  },
-  onBookRead: (v) => openBook(v),
-  onBookOpenInPlay: (v) => openExternal(v.playUrl),
-  bookError: (e) => bookMessage(e),
 });
 
 const reader = createReader({
@@ -261,9 +244,6 @@ const settings = createSettings({
   onClearRecent: () => confirmClear(),
   onBackup: () => backUp(),
   onRestore: (file) => restoreFrom(file),
-  booksConnected: () => booksConnected,
-  onConnectBooks: () => connectBooks(),
-  onDisconnectBooks: () => disconnectBooks(),
   onLicences: () => openTextView('Licences', loadLicences),
 });
 
@@ -485,12 +465,6 @@ const ERRORS = {
   'no-words': ["Lector couldn't find any words in those pages.", false],
   unreadable: ["Lector couldn't open that file. It may be damaged.", false],
   password: ["This PDF is password-protected, so Lector can't open it.", false],
-  // Play Books
-  'not-configured': ["Google Play Books isn't set up on this phone yet.", false],
-  'not-connected': ['Connect Google Play Books first, then try again.', false],
-  cancelled: ['Connecting to Google Play Books was cancelled.', false],
-  locked: ['This book is locked by its publisher. You can open it in Play Books instead.', false],
-  'no-file': ["Google Play Books didn't offer a file for this book.", false],
 };
 const DOC_ERROR_KEY = { 'too-big': 'doc-too-big', 'no-text': 'doc-empty' };
 function showError(code, detail, token) {
@@ -1071,32 +1045,6 @@ async function manageShelf(id) {
   });
 }
 
-// ---- free books ------------------------------------------------------------------------------------
-function openFindBooks() {
-  openCatalogueSheet({
-    catalogue,
-    onAdd: (entry) => addCatalogueBook(entry),
-    onOpen: (id) => { while (closeTop()); openRecent(id); },
-  });
-}
-
-/** Downloads a catalogue book, checks it opens, and files it in the library. Resolves {id, already?}. */
-async function addCatalogueBook(entry) {
-  const f = await catalogue.download(entry);
-  const p = await prepareBook(f.bytes, f.name, f.mime);
-  try {
-    const have = libraryItems.find((i) => i.book?.key === p.key);
-    if (have) return { id: have.id, already: true };
-    if (!p.blocks.length) throw Object.assign(new Error('no text'), { code: 'bad-feed' });
-    const id = await saveBook(p, { origin: 'catalogue' });
-    await refreshLibrary();
-    sound.play('saved');
-    return { id };
-  } finally {
-    p.opened.destroy?.();
-  }
-}
-
 // ---- voices ---------------------------------------------------------------------------------------
 function openVoices() {
   if (controller.kind !== 'native') return;
@@ -1257,66 +1205,6 @@ async function runAudiobook(doc) {
   sound.play('saved');
   toast('The audiobook is ready.');
   await exporter.share({ paths: [r.path], mime: 'audio/mp4', title }).catch(() => {});
-}
-
-// ---- Google Play Books --------------------------------------------------------------------------
-const BOOK_MESSAGES = {
-  'not-configured': "Google Play Books isn't set up on this phone yet.",
-  cancelled: 'Connecting to Google Play Books was cancelled.',
-  offline: "Couldn't reach Google. Check your connection and try again.",
-  'not-connected': 'Connect Google Play Books first.',
-  http: "Google Play Books didn't answer. Try again in a moment.",
-  locked: 'This book is locked by its publisher. You can open it in Play Books instead.',
-  'no-file': "Google Play Books didn't offer a file for this book.",
-};
-const bookMessage = (e) => BOOK_MESSAGES[e?.code] ?? "Something went wrong with Google Play Books. Try again.";
-
-function openExternal(url) {
-  try {
-    window.open(url, '_system');
-  } catch {
-    toast("Couldn't open the browser.");
-  }
-}
-
-async function connectBooks() {
-  try {
-    await books.connect();
-    booksConnected = true;
-    library.setBooksConnected(true, { show: true });
-    settings.refreshBooks();
-    if (view !== 'library' && view !== 'settings') showHome();
-    if (view === 'settings') settings.say('Google Play Books is connected.');
-    else toast('Google Play Books is connected.');
-  } catch (e) {
-    toast(bookMessage(e));
-  }
-}
-async function disconnectBooks() {
-  await books.disconnect().catch(() => {});
-  booksConnected = false;
-  library.setBooksConnected(false);
-  settings.refreshBooks();
-  settings.say('Google Play Books is disconnected.');
-}
-
-async function openBook(v) {
-  if (v.locked || !v.format) return openExternal(v.playUrl);
-  const token = ++openToken;
-  controller.stop();
-  keepAlive = false;
-  surface.clear();
-  reader.setHeader('Play Books', v.title);
-  reader.setNotice('');
-  reader.setStatus({ kind: 'loading', title: 'Getting your book…', site: v.title });
-  showView('reader');
-  try {
-    const f = await books.download(v);
-    if (token !== openToken) return;
-    await openDocumentBytes({ bytes: f.bytes, name: f.name, mime: f.mime, cover: v.cover, origin: 'play-books', token });
-  } catch (e) {
-    showError(e?.code && ERRORS[e.code] ? e.code : e?.code === 'http' ? 'http' : 'offline', e?.message, token);
-  }
 }
 
 // ---- playback events --------------------------------------------------------------------------
@@ -1864,12 +1752,7 @@ function openAdd() {
     onPickFile: () => pickFile(),
     onReadClipboard: () => readClipboardAndOpen(),
     readClipboard: readClipboardText,
-    onGetBook: () => openExternal('https://play.google.com/books'),
-    onConnect: () => connectBooks(),
-    onShowBooks: () => library.setBooksConnected(true, { show: true }),
-    onFindBooks: () => openFindBooks(),
     onScan: native ? () => scanPages() : null,
-    booksConnected,
   });
 }
 
@@ -2106,11 +1989,6 @@ showView('library');
 refreshLibrary();
 // Files whose library item has gone (aged out, or removed in another session) are let go at start-up.
 quiet(async () => fileStore.keepOnly((await history.list()).flatMap((i) => [i.pdf?.key, i.book?.key]).filter(Boolean)));
-books.isConnected().then((on) => {
-  booksConnected = on;
-  library.setBooksConnected(on);
-  settings.refreshBooks();
-}).catch(() => {});
 takeShared();
 let updateHeard = null;
 updater.subscribe((st) => {
@@ -2144,17 +2022,14 @@ if (!native) {
     action: handleAction,
     goBack,
     progressOf,
-    setBooksConnected: (on) => { booksConnected = on; library.setBooksConnected(on); },
     /** Lets a test stand in for the phone's Exporter plugin (or pass null for none). */
     setExporter: (plugin) => { exporter = createExporter(plugin); },
     openShare,
     openVoicesWith: (c) => openVoicesSheet({ controller: c, getVoiceId: () => 'system:default', onSelect: () => {}, onSample: async () => {}, onChanged: () => {}, say: () => {} }),
-    openFindBooks,
     openShelves,
     newShelf,
     exportAudiobook,
     shelves,
-    catalogue,
     libraryItems: () => libraryItems,
     openBookPages,
   };

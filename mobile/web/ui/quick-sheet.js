@@ -6,7 +6,7 @@ import { detent, segmented } from './controls.js';
 import { openSheet } from './sheet.js';
 
 export const PAGE_SWATCH = { white: '#FFFFFF', paper: '#FBF8F1', mist: '#EAF1F8', night: '#14171C' };
-export const PAGE_OPTIONS = ['white', 'paper', 'mist', 'night'].map((id) => ({ value: id, label: id[0].toUpperCase() + id.slice(1), swatch: PAGE_SWATCH[id] }));
+export const PAGE_OPTIONS = ['white', 'paper', 'mist', 'night'].map((id) => ({ value: id, label: id[0].toUpperCase() + id.slice(1), swatch: PAGE_SWATCH[id], sample: { bg: PAGE_SWATCH[id], ink: id === 'night' ? '#E8E6E1' : '#1D2433' } }));
 
 export function section(label, ...children) {
   const id = `lbl-${label.toLowerCase().replace(/\W+/g, '-')}`;

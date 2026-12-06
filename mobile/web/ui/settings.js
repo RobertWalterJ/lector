@@ -59,7 +59,7 @@ const PAUSES = [
 
 /**
  * @param {object} cb  getPrefs, onPrefs(patch)->prefs, getSpeed, onSpeed, engine, voiceURI, onVoice, onPreview, onBack,
- *   onClearRecent, onBackup, onRestore(file), booksConnected, onConnectBooks, onDisconnectBooks, onLicences, version,
+ *   onClearRecent, onBackup, onRestore(file), onLicences, version,
  *   openVoices and voiceLabel (the Android app: the Voices screen replaces the plain list)
  */
 export function createSettings(cb) {
@@ -69,7 +69,6 @@ export function createSettings(cb) {
     h('header', { class: 'bar' }, backBtn, h('h1', { class: 'bar-title', text: 'Settings' }), h('span', { class: 'bar-spacer' })),
     scroll);
   const status = h('p', { class: 'fine settings-status', attrs: { role: 'status', 'aria-live': 'polite' } });
-  let booksRow = null;
   let unsubUpdates = null;
   let paintVoiceLabel = () => {};
 
@@ -165,8 +164,6 @@ export function createSettings(cb) {
       h('span', { class: 'action-icon' }, icon(ic, 22)),
       h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: label }), detail ? h('span', { class: 'action-detail', text: detail }) : null));
 
-    booksRow = h('div', {});
-    paintBooksRow();
     const soundBox = soundSection();
 
     scroll.replaceChildren(
@@ -193,13 +190,12 @@ export function createSettings(cb) {
             buttonRow('trash', 'Clear recent items', 'Removes everything from your library', () => cb.onClearRecent(), true),
             buttonRow('upload', 'Back up', 'Saves your library, places and notes to a file', () => cb.onBackup()),
             buttonRow('library', 'Restore from a backup', 'Adds what is in a Lector backup file', () => restoreInput.click()),
-            restoreInput,
-            booksRow),
+            restoreInput),
           status),
         soundBox,
         updatesSection(),
         section('About',
-          h('p', { class: 'about-text', text: 'Everything stays on this phone. No accounts, no tracking. The network is used only for a page or PDF link you send, natural voice downloads (checked before use), free books when you browse them, and Google Play Books if you connect it.' }),
+          h('p', { class: 'about-text', text: 'Everything stays on this phone. No accounts, no tracking. The network is used only for a page or PDF link you send, and natural voice downloads (checked before use).' }),
           h('p', { class: 'about-meta' }, h('span', { text: `Lector ${cb.version}` }), ' ', h('button', { class: 'btn-text', attrs: { type: 'button' }, text: 'Licences', on: { click: () => cb.onLicences() } }))),
       ));
   }
@@ -297,21 +293,10 @@ export function createSettings(cb) {
     return section('Updates', box);
   }
 
-  function paintBooksRow() {
-    if (!booksRow) return;
-    const on = cb.booksConnected();
-    booksRow.replaceChildren(h('button', { class: 'set-row set-button', attrs: { type: 'button' }, on: { click: () => (on ? cb.onDisconnectBooks() : cb.onConnectBooks()) } },
-      h('span', { class: 'action-icon' }, icon('book', 22)),
-      h('span', { class: 'action-text' },
-        h('span', { class: 'action-label', text: on ? 'Disconnect Google Play Books' : 'Connect Google Play Books' }),
-        h('span', { class: 'action-detail', text: on ? 'Connected. Lector only reads your book list and free books.' : 'Shows your Play Books library. Needs one-time setup.' }))));
-  }
-
   return {
     el,
     /** Rebuilds the screen from the current prefs (on opening, and after a restore). */
     open() { status.textContent = ''; build(); scroll.scrollTop = 0; },
-    refreshBooks: paintBooksRow,
     /** The line under "Choose a voice" (after the voice changes). */
     refreshVoice() { paintVoiceLabel(); },
     say(msg) { status.textContent = msg; },

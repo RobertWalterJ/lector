@@ -13,15 +13,15 @@ export function haptic(ms) {
   }
 }
 
-/** Segmented choice (radio group). options: [{value, label, swatch?}] */
+/** Segmented choice (radio group). options: [{value, label, swatch?, sample?: {bg, ink}}] */
 export function segmented({ label, options, value, onChange }) {
   const buttons = options.map((o) =>
     h('button', {
-      class: 'seg',
+      class: o.sample ? 'seg seg-page' : 'seg',
       attrs: { type: 'button', role: 'radio', 'aria-checked': 'false', tabindex: '-1', 'aria-label': o.aria ?? o.label },
       data: { value: o.value },
       on: { click: () => choose(o.value, true) },
-    }, o.swatch ? h('span', { class: 'seg-swatch', attrs: { style: `background:${o.swatch}` } }) : null, h('span', { class: 'seg-label', text: o.label })),
+    }, o.sample ? h('span', { class: 'seg-page-sample', attrs: { 'aria-hidden': 'true', style: `background:${o.sample.bg};color:${o.sample.ink}` }, text: 'Aa' }) : o.swatch ? h('span', { class: 'seg-swatch', attrs: { style: `background:${o.swatch}` } }) : null, h('span', { class: 'seg-label', text: o.label })),
   );
   const el = h('div', { class: 'segmented', attrs: { role: 'radiogroup', 'aria-label': label } }, buttons);
   let current = null;

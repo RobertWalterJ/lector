@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The Add sheet: paste text or a link, open a document, read what was copied, Play Books.
+// The Add sheet: paste text or a link, open a document, read what was copied.
 import { h } from '../../../src/shared/dom.js';
 import { icon } from './icons.js';
 import { openSheet } from './sheet.js';
@@ -11,7 +11,7 @@ export function openPlayBooksNotice({ onAnyway, anywayLabel = 'Read the quote an
     small: true,
     build(body, api) {
       body.append(
-        h('p', { class: 'about-text', text: 'Play Books shares only a short quote, not the book. To read a whole book in Lector, export it on a computer (see + then Bring in a book from Play Books).' }),
+        h('p', { class: 'about-text', text: 'Play Books shares only a short quote, not the book. To read a whole book here, open a book file from your phone with Open a document.' }),
         h('div', { class: 'sheet-actions' },
           h('button', { class: 'btn btn-primary btn-block', attrs: { type: 'button' }, on: { click: () => api.close() } }, h('span', { text: 'Got it' })),
           h('button', { class: 'btn btn-secondary btn-block', attrs: { type: 'button' }, on: { click: () => { api.close(); onAnyway(); } } }, h('span', { text: anywayLabel }))),
@@ -26,8 +26,7 @@ export const ACCEPT = `.pdf,${BOOK_EXTENSIONS.map((e) => `.${e}`).join(',')},.do
 
 /**
  * @param {{onRead: (text: string) => void, onPickFile: () => void, onReadClipboard: () => void,
- *   readClipboard: () => Promise<string>, onGetBook: () => void, onConnect: () => void, onShowBooks: () => void, booksConnected: boolean,
- *   onFindBooks?: () => void, onScan?: () => void}} cb
+ *   readClipboard: () => Promise<string>, onScan?: () => void}} cb
  *   onScan is given only where the camera can be used (the Android app)
  */
 export function openAddSheet(cb) {
@@ -69,13 +68,8 @@ export function openAddSheet(cb) {
         h('h3', { class: 'label sheet-label', text: 'Or add from' }),
         h('ul', { class: 'action-list' },
           rowOf('file', 'Open a document', 'PDF, book, Word or a text file', cb.onPickFile),
-          cb.onFindBooks ? rowOf('book', 'Find free books', 'Project Gutenberg and Standard Ebooks', cb.onFindBooks) : null,
           cb.onScan ? rowOf('camera', 'Scan a page', 'Photograph a printed page and Lector reads it aloud', cb.onScan) : null,
-          rowOf('clipboard', 'Read what I copied', 'Reads a link or text from your clipboard', cb.onReadClipboard),
-          rowOf('external', 'Bring in a book from Play Books', 'On a computer, open play.google.com/books, choose a book\u2019s \u22EE menu, then Export as EPUB. Save it to Google Drive, then open it in Lector from Drive. Only books without copy protection can be exported.', cb.onGetBook),
-          cb.booksConnected
-            ? rowOf('book', 'Your Play Books library', 'Free and uploaded books you can read here', cb.onShowBooks)
-            : rowOf('book', 'Connect Google Play Books', 'Shows your whole library, but needs one-time setup', cb.onConnect)),
+          rowOf('clipboard', 'Read what I copied', 'Reads a link or text from your clipboard', cb.onReadClipboard)),
       );
     },
   });

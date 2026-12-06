@@ -13,12 +13,9 @@ import { ocrBookPages, fitSide, COMIC_MAX_SIDE } from '../mobile/web/lib/comic-o
 import { BOOK_EXTENSIONS, ACCEPT } from '../mobile/web/ui/add-sheet.js';
 import { BOOK_EXTENSIONS as LIB_BOOK_EXTENSIONS } from '../mobile/web/lib/book.js';
 import { createLibrary } from '../mobile/web/ui/library.js';
-import { openCatalogueSheet, catalogueErrorCopy } from '../mobile/web/ui/catalogue-sheet.js';
 import { openShelfPicker, openShelfEditor } from '../mobile/web/ui/shelf-sheets.js';
 import { openProgressSheet } from '../mobile/web/ui/progress-sheet.js';
-import { parseFeed } from '../mobile/web/lib/catalogue.js';
 
-const fx = (n) => readFileSync(join(import.meta.dirname, 'fixtures/opds', n), 'utf8');
 
 beforeEach(() => {
   document.body.innerHTML = '<div id="app"></div><div id="sheet-root"></div>';
@@ -208,7 +205,7 @@ describe('library shelves and covers', () => {
     { id: 'c', kind: 'text', title: 'Gamma', source: '', openedAt: 1, position: 0, sentences: 3 },
   ];
   const make = (extra = {}) => {
-    const cb = { onOpen: vi.fn(), onRemove: vi.fn(), onAdd: vi.fn(), onSettings: vi.fn(), onSort: vi.fn(), onMini: {}, onShelve: vi.fn(), onNewShelf: vi.fn(), onManageShelf: vi.fn(), onFindBooks: vi.fn(), loadBooks: async () => [], bookError: () => '', ...extra };
+    const cb = { onOpen: vi.fn(), onRemove: vi.fn(), onAdd: vi.fn(), onSettings: vi.fn(), onSort: vi.fn(), onMini: {}, onShelve: vi.fn(), onNewShelf: vi.fn(), onManageShelf: vi.fn(), ...extra };
     const lib = createLibrary(cb);
     document.getElementById('app').append(lib.el);
     lib.refresh(items);
@@ -239,15 +236,13 @@ describe('library shelves and covers', () => {
     expect(lib.el.querySelector('.card-cover').getAttribute('src')).toMatch(/^data:image\/jpeg/);
     expect(localStorage.getItem('lector-library-view')).toBe('grid');
   });
-  it('asks for a new shelf and offers free books from an empty library', () => {
+  it('asks for a new shelf, and an empty library reads well without extra buttons', () => {
     const { lib, cb } = make();
     lib.el.querySelector('.chip-new').click();
     expect(cb.onNewShelf).toHaveBeenCalled();
     lib.refresh([]);
-    const find = [...lib.el.querySelectorAll('button')].find((b) => /Find free books/.test(b.textContent));
-    expect(find).toBeTruthy();
-    find.click();
-    expect(cb.onFindBooks).toHaveBeenCalled();
+    expect(lib.el.querySelector('.empty').textContent).toMatch(/Nothing here yet/);
+    expect([...lib.el.querySelectorAll('.empty button')]).toHaveLength(0);
   });
 });
 
@@ -281,33 +276,6 @@ describe('shelf sheets', () => {
     field.value = '  For   the train ';
     [...document.querySelectorAll('.btn-primary')].find((b) => /Save/.test(b.textContent)).click();
     expect(onSave).toHaveBeenCalledWith('For the train', 'blue');
-  });
-});
-
-describe('find free books', () => {
-  const feed = parseFeed(fx('gutenberg-search.xml'), 'https://www.gutenberg.org/ebooks/search.opds/?query=lantern');
-  it('lists results, shows a book page and adds it', async () => {
-    const full = parseFeed(fx('gutenberg-book.xml'), 'https://www.gutenberg.org/ebooks/90001.opds').entries[0];
-    const catalogue = { popular: async () => feed, latest: async () => feed, search: async () => feed, next: async () => null, details: async (e) => ({ ...e, ...full }) };
-    const onAdd = vi.fn(async () => ({ id: 'new1' }));
-    const onOpen = vi.fn();
-    openCatalogueSheet({ catalogue, onAdd, onOpen });
-    await vi.waitFor(() => expect(document.querySelector('.cat-row')).toBeTruthy());
-    expect(document.querySelector('.cat-row').textContent).toMatch(/The Lantern Keeper/);
-    document.querySelector('.cat-row').click();
-    const add = await vi.waitFor(() => { const b = document.querySelector('.cat-page .btn-primary'); expect(b).toBeTruthy(); expect(b.disabled).toBe(false); return b; });
-    add.click();
-    await vi.waitFor(() => expect(onAdd).toHaveBeenCalled());
-    await vi.waitFor(() => expect([...document.querySelectorAll('.cat-page button')].some((b) => /Read it now/.test(b.textContent))).toBe(true));
-    [...document.querySelectorAll('.cat-page button')].find((b) => /Read it now/.test(b.textContent)).click();
-    expect(onOpen).toHaveBeenCalledWith('new1');
-  });
-  it('says what went wrong in plain words and offers to retry', async () => {
-    const catalogue = { popular: async () => { const e = new Error('x'); e.code = 'offline'; throw e; }, latest: async () => feed, search: async () => feed, next: async () => null, details: async (e) => e };
-    openCatalogueSheet({ catalogue, onAdd: async () => ({ id: 'x' }), onOpen: () => {} });
-    await vi.waitFor(() => expect(document.querySelector('.books-state')).toBeTruthy());
-    expect(document.querySelector('.books-state').textContent).toMatch(/internet|connection|offline/i);
-    expect(catalogueErrorCopy({ code: 'no-epub' })).toMatch(/\S/);
   });
 });
 

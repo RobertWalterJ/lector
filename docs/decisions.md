@@ -261,15 +261,13 @@ Robert: "I need a way to parse and read documents and web pages", then "academic
 
 ---
 
-# Google Play Books, and Android tie-ins (2026-12-05, version 0.4)
+# Android tie-ins (2026-12-05, version 0.4)
 
-## Google Play Books connection
+## Google Play Books connection: removed (6 December 2026)
 
-- **Why:** Robert asked to read his Play Books library in Lector.
-- **What it adds to the network:** one more kind of call, made only after he taps "Connect Google Play Books": the Google Books API (`www.googleapis.com/books/v1`, his own shelves and volumes) and the download links it returns. The sign-in screen is Google's own, through Google Identity Services. Nothing goes through a server of ours, there is no proxy and no analytics, and the access token is kept in memory only. Disconnecting forgets the connection.
-- **Scope asked for:** one, `https://www.googleapis.com/auth/books`. There is no client secret anywhere in the app: Google recognizes it by package name and the SHA-1 of its signing key.
-- **DRM:** books bought from Google are locked by the publisher. Lector lists them with a lock and an "Open in Play Books" link, and never tries to download or decrypt them. Free books and books Robert uploaded himself (DRM-free) download as EPUB or PDF and are read like any other document.
-- **Setup is Robert's, in his own Google Cloud project:** the Books API switched on, the consent screen left in testing with his account as the test user, and an Android OAuth client for the package and key. Until that is done the button explains that sign-in is not set up.
+- Robert tested the Google Play Books connection and "Find free books" (the Project Gutenberg and Standard Ebooks catalogues) on his phone and took both out in version 0.7.2. They did not work for him.
+- Gone with them: the Google sign-in plugin, the Google Books API calls, and the catalogue downloads. The network is now used only for a page or PDF link the user sends, the hash-verified voice downloads, and GitHub update checks.
+- Kept: protected-book detection and its friendly message, `.acsm` detection, and the notice that explains a share from Play Books is only a short quote. The old code sits in `_obsolete/` folders.
 
 ## Android tie-ins
 
@@ -283,8 +281,7 @@ Robert: "I need a way to parse and read documents and web pages", then "academic
 Robert asked that Lector never disturb a protected book or lock him out of one that opens elsewhere. The rules:
 
 - **Read a copy, never the original.** A shared or opened file is copied into the app's private cache, read, then the copy is deleted. Lector never writes to, moves or renames the user's file.
-- **No rights servers, no decryption.** Lector never fetches an Adobe rights token (`acsTokenLink`), an `.acsm` file, a Readium LCP licence or anything like them, and never tries to decrypt. Fetching a token can use up a publisher's device or download allowance, so a Google volume with any rights token is listed as locked even if a download link is also present.
-- **Google library is read-only.** The Books API client makes GET requests only, so it cannot add, move, remove or change anything in the library, or touch Play Books' own reading positions. The access token is sent only to https Google hosts.
+- **No rights servers, no decryption.** Lector never fetches an Adobe rights token (`acsTokenLink`), an `.acsm` file, a Readium LCP licence or anything like them, and never tries to decrypt. Fetching a token can use up a publisher's device or download allowance.
 - **Detect protection precisely.** EPUB: encrypted content in `encryption.xml` other than font obfuscation, or a rights file (`rights.xml`, `license.lcpl`, `sinf.xml`) or chapters that decode as noise with no readable text. A DRM-free book that merely carries a rights file still opens. PDF: a security handler PDF.js cannot open (Adobe ADEPT and similar) is reported as protected, not broken; a PDF with only an owner password (print or copy limits) still reads.
 - **Say so kindly.** The message explains the book is protected by its publisher and still opens in the app it came from.
 - **Never the default.** Lector offers itself in Android's "Open with" list; it never asks to become the default app for EPUB or PDF.

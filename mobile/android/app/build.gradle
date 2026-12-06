@@ -15,7 +15,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         // CI passes the run number so each build installs over the last one.
         versionCode((System.getenv("LECTOR_VERSION_CODE") ?: "1") as Integer)
-        versionName "0.7.1"
+        versionName "0.7.2"
         // The neural voices ship arm64-v8a only (every current phone). The sherpa-onnx AAR carries four
         // ABIs (about 150 MB of native libraries); this keeps just the one, and drops x86 emulators.
         ndk {
@@ -74,8 +74,6 @@ dependencies {
     implementation "androidx.media:media:1.7.1"
     implementation "org.apache.commons:commons-compress:1.27.1"
     implementation files('libs/sherpa-onnx-2.0.3.aar')
-    // Google Identity Services: AuthorizationClient, for the optional Google Play Books connection.
-    implementation "com.google.android.gms:play-services-auth:21.3.0"
     // Scanned pages (workstream D): ML Kit text recognition v2, Latin script, model bundled in the app
     // (on-device, no download, nothing sent to Google).
     implementation "com.google.mlkit:text-recognition:16.0.1"
