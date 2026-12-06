@@ -7,6 +7,7 @@ import { icon } from './icons.js';
 import { haptic } from './controls.js';
 import { createScrubber } from './scrubber.js';
 import { createPageView } from './page-view.js';
+import { createBookPane } from './book-pane.js';
 import { wordSpacingFor } from '../lib/prefs.js';
 
 /**
@@ -14,7 +15,9 @@ import { wordSpacingFor } from '../lib/prefs.js';
  *          onSpeed: () => void, onSleep: () => void, onReturn: () => void, onRetry: () => void,
  *          onSeek: (i: number) => void, previewFor: (i: number) => string,
  *          onPrevSection: () => void, onNextSection: () => void,
- *          onPageTap: (blockIndex: number, offset: number) => void, onPageBlank: () => void, onPageAway: (away: boolean) => void}} cb
+ *          onPageTap: (blockIndex: number, offset: number) => void, onPageBlank: () => void, onPageAway: (away: boolean) => void,
+ *          loadBook?: () => Promise<object>, onBookTap?: (sentence: number) => void, onBookPress?: (sentence: number) => void,
+ *          onBookBlank?: () => void, onBookAway?: (away: boolean) => void, onBookWhere?: (w: object) => void}} cb
  */
 export function createReader(cb) {
   const source = h('div', { class: 'reader-source' });
@@ -27,11 +30,21 @@ export function createReader(cb) {
   const state = h('div', { class: 'reader-state', attrs: { hidden: true } });
   const returnPill = h('button', { class: 'pill-return', attrs: { type: 'button', hidden: true }, on: { click: () => cb.onReturn() } }, icon('down', 18), h('span', { text: 'Back to where I was' }));
   const pages = createPageView({ onTap: (b, o) => cb.onPageTap(b, o), onBlank: () => cb.onPageBlank(), onAway: (a) => cb.onPageAway(a) });
-  const area = h('div', { class: 'reading-area' }, reading, pages.el, state, returnPill);
+  const book = createBookPane({
+    loadBook: () => cb.loadBook(),
+    onTap: (i) => cb.onBookTap?.(i),
+    onPress: (i) => cb.onBookPress?.(i),
+    onBlank: () => cb.onBookBlank?.(),
+    onAway: (a) => cb.onBookAway?.(a),
+    onWhere: (w) => cb.onBookWhere?.(w),
+  });
+  const area = h('div', { class: 'reading-area' }, reading, pages.el, book.el, state, returnPill);
   // One quiet line above the text, e.g. what was set aside from a PDF. Dismissible.
   const noticeText = h('p', { class: 'notice-text' });
+  const noticeAction = h('button', { class: 'btn-text notice-action', attrs: { type: 'button', hidden: true } });
   const notice = h('div', { class: 'reader-notice', attrs: { hidden: true } },
     noticeText,
+    noticeAction,
     h('button', { class: 'icon-btn notice-close', attrs: { type: 'button', 'aria-label': 'Dismiss this note' }, on: { click: () => { notice.hidden = true; } } }, icon('x', 18)),
   );
 
@@ -95,16 +108,19 @@ export function createReader(cb) {
     el,
     reading,
     pages,
-    /** 'text' shows the reading text; 'pages' shows the PDF pages. */
+    book,
+    /** 'text' shows the reading text; 'pages' shows the PDF pages; 'book' shows a book's own pages. */
     setMode(mode) {
       const on = mode === 'pages';
-      reading.hidden = on;
+      const bk = mode === 'book';
+      reading.hidden = on || bk;
       pages.el.hidden = !on;
-      area.classList.toggle('is-pages', on);
-      el.dataset.view = on ? 'pages' : 'text';
+      book.el.hidden = !bk;
+      area.classList.toggle('is-pages', on || bk);
+      el.dataset.view = on ? 'pages' : bk ? 'book' : 'text';
       if (on) pages.show();
     },
-    get mode() { return el.dataset.view === 'pages' ? 'pages' : 'text'; },
+    get mode() { return el.dataset.view === 'pages' ? 'pages' : el.dataset.view === 'book' ? 'book' : 'text'; },
     setTicks: (list) => scrubber.setTicks(list),
     focusBack: () => backBtn.focus(),
     applyPrefs(prefs) {
@@ -127,10 +143,13 @@ export function createReader(cb) {
       source.textContent = src || '';
       title.textContent = ttl || '';
     },
-    /** A quiet, dismissible line above the text. Empty or null hides it. */
-    setNotice(text) {
+    /** A quiet, dismissible line above the text. Empty or null hides it. `action` adds one button: {label, onClick}. */
+    setNotice(text, action = null) {
       noticeText.textContent = text || '';
       notice.hidden = !text;
+      noticeAction.hidden = !(text && action);
+      noticeAction.textContent = action?.label ?? '';
+      noticeAction.onclick = action ? () => action.onClick() : null;
     },
     /** Updates the loading line in place (page progress) without rebuilding the state. */
     setLoadingTitle(text) {

@@ -18,6 +18,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FileInPlugin.class);
         registerPlugin(GoogleAuthPlugin.class);
         registerPlugin(UpdaterPlugin.class);
+        registerPlugin(OcrPlugin.class);
+        registerPlugin(ReaderPlugin.class);
+        registerPlugin(ExporterPlugin.class);
         googleConsent = registerForActivityResult(
             new ActivityResultContracts.StartIntentSenderForResult(),
             result -> GoogleAuthPlugin.onConsentResult(this, result.getResultCode(), result.getData())

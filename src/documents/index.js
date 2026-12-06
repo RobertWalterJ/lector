@@ -119,7 +119,7 @@ export async function openDocument(bytes, { name = '', mime = '', onProgress, re
     const files = unzipText(bytes);
     const isEpub = utf8(files.mimetype).trim() === 'application/epub+zip' || Boolean(files['META-INF/container.xml']);
     if (isEpub) result = { kind: 'epub', ...readEpub(files) };
-    else if (files['word/document.xml']) result = { kind: 'docx', ...readDocx(files) };
+    else if (files['word/document.xml']) result = { kind: 'docx', ...(await readDocx(files, bytes)) };
     else throw new DocumentError('unsupported');
   } else if (byName === 'text') {
     const text = utf8(bytes);

@@ -24,6 +24,9 @@ const TABS = [
   { id: 'books', label: 'Play Books' },
 ];
 const KIND_ICON = { document: 'file', url: 'globe', text: 'text' };
+const STATE_LABEL = { unread: 'Unread', reading: 'Reading', finished: 'Finished' };
+const VIEW_KEY = 'lector-library-view';
+const readView = () => { try { return localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list'; } catch { return 'list'; } };
 const EMPTY_FILTER = {
   document: 'No documents yet. Tap Add to open a PDF, EPUB or Word file.',
   url: 'No web pages yet. Share a page from Chrome, or paste a link.',
@@ -36,7 +39,9 @@ const EMPTY_FILTER = {
  *   onGetBook: () => void, onConnect: () => void,
  *   loadBooks: () => Promise<Array<{shelf: {id: string, title: string}, volumes: object[]}>>,
  *   onBookRead: (volume: object) => void, onBookOpenInPlay: (volume: object) => void,
- *   bookError: (e: unknown) => string}} cb
+ *   bookError: (e: unknown) => string,
+ *   onShelve?: (ids: string[]) => void, onNewShelf?: () => void, onManageShelf?: (id: string) => void, onFindBooks?: () => void}} cb
+ *   The shelf callbacks are optional: without them the shelf chips are not shown.
  */
 export function createLibrary(cb) {
   let items = [];
@@ -47,6 +52,10 @@ export function createLibrary(cb) {
   const selected = new Set();
   let selecting = false;
   let searching = false;
+  let layout = readView(); // 'list' or 'grid' (covers)
+  let shelves = { collections: [], byKey: new Map() };
+  let shelfFilter = ''; // a collection id, or '' for all
+  let stateFilter = ''; // 'unread' | 'reading' | 'finished' | ''
 
   // ---- top bars
   const searchBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Search your library' }, on: { click: () => openSearch() } }, icon('search', 24));
@@ -57,6 +66,7 @@ export function createLibrary(cb) {
   const selBar = h('header', { class: 'bar sel-bar', attrs: { hidden: true } },
     h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Cancel selection' }, on: { click: () => endSelect() } }, icon('x', 24)),
     selCount,
+    cb.onShelve ? h('button', { class: 'btn-text sel-shelve', attrs: { type: 'button' }, on: { click: () => cb.onShelve([...selected]) } }, icon('shelf', 20), h('span', { text: 'Shelves' })) : null,
     h('button', { class: 'btn-text sel-remove', attrs: { type: 'button' }, on: { click: () => removeSelected() } }, icon('trash', 20), h('span', { text: 'Remove' })),
   );
 
@@ -78,14 +88,17 @@ export function createLibrary(cb) {
     tabEls.set(t.id, b);
     tabs.append(b);
   }
+  const shelfRow = h('div', { class: 'tabs chips', attrs: { role: 'group', 'aria-label': 'Shelves' } });
+  const stateRow = h('div', { class: 'tabs chips chips-state', attrs: { role: 'group', 'aria-label': 'Reading state' } });
   const count = h('span', { class: 'tools-count' });
+  const viewBtn = h('button', { class: 'sort-btn view-btn', attrs: { type: 'button' }, on: { click: () => { layout = layout === 'grid' ? 'list' : 'grid'; try { localStorage.setItem(VIEW_KEY, layout); } catch { /* not remembered */ } paintView(); paintList(); } } });
   const sortBtn = h('button', { class: 'sort-btn', attrs: { type: 'button' }, on: { click: () => { cb.onSort(sort === 'recent' ? 'title' : 'recent'); } } });
-  const tools = h('div', { class: 'tools' }, count, sortBtn);
+  const tools = h('div', { class: 'tools' }, count, h('span', { class: 'tools-right' }, viewBtn, sortBtn));
   const list = h('ul', { class: 'lib-list' });
   const empty = h('div', { class: 'empty', attrs: { hidden: true } });
   const booksPanel = h('div', { class: 'books', attrs: { hidden: true } });
   const fine = h('p', { class: 'fine', attrs: { hidden: true } });
-  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, updateBar, cont, tabs, tools, list, empty, booksPanel, fine));
+  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, updateBar, cont, tabs, shelfRow, stateRow, tools, list, empty, booksPanel, fine));
 
   const fab = h('button', { class: 'fab', attrs: { type: 'button' }, on: { click: () => { haptic(6); cb.onAdd(); } } }, icon('plus', 24), h('span', { text: 'Add' }));
   const mini = createMiniPlayer(cb.onMini);
@@ -165,6 +178,43 @@ export function createLibrary(cb) {
     sortBtn.setAttribute('aria-label', `Sorted by ${sort === 'recent' ? 'most recent' : 'title'}. Tap to change.`);
   }
 
+  function paintView() {
+    viewBtn.replaceChildren(icon(layout === 'grid' ? 'list' : 'grid', 18), h('span', { text: layout === 'grid' ? 'List' : 'Covers' }));
+    viewBtn.setAttribute('aria-label', layout === 'grid' ? 'Show as a list' : 'Show as covers');
+    list.className = layout === 'grid' ? 'lib-grid' : 'lib-list';
+  }
+
+  // ---- shelves and reading state
+  const recOf = (it) => shelves.byKey.get(it.id) ?? null;
+  const stateOf = (it) => recOf(it)?.state ?? 'unread';
+  function chip(label, on, fn, { color = '', long } = {}) {
+    const b = h('button', { class: `tab chip-s${on ? ' on' : ''}`, attrs: { type: 'button', 'aria-pressed': String(on) }, on: { click: fn } },
+      color ? h('span', { class: 'chip-dot', attrs: { 'data-color': color, 'aria-hidden': 'true' } }) : null, h('span', { text: label }));
+    if (long) {
+      let t = 0;
+      let fired = false;
+      b.addEventListener('pointerdown', () => { fired = false; clearTimeout(t); t = setTimeout(() => { fired = true; haptic(10); long(); }, 520); });
+      for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, () => clearTimeout(t));
+      b.addEventListener('click', (e) => { if (fired) { e.stopImmediatePropagation(); e.preventDefault(); fired = false; } }, true);
+      b.addEventListener('contextmenu', (e) => e.preventDefault());
+    }
+    return b;
+  }
+  function paintChips() {
+    const show = Boolean(cb.onShelve) && filter !== 'books' && items.length > 0;
+    shelfRow.hidden = !show;
+    stateRow.hidden = !show;
+    if (!show) return;
+    const live = shelves.collections.filter((c) => c.id === shelfFilter).length ? shelfFilter : '';
+    if (live !== shelfFilter) shelfFilter = live;
+    shelfRow.replaceChildren(
+      chip('All', !shelfFilter, () => { shelfFilter = ''; paintList(); }),
+      ...shelves.collections.map((c) => chip(c.name, shelfFilter === c.id, () => { shelfFilter = shelfFilter === c.id ? '' : c.id; paintList(); }, { color: c.color, long: () => cb.onManageShelf?.(c.id) })),
+      h('button', { class: 'tab chip-s chip-new', attrs: { type: 'button', 'aria-label': 'New shelf' }, on: { click: () => cb.onNewShelf?.() } }, icon('plus', 16), h('span', { text: 'New shelf' })),
+    );
+    stateRow.replaceChildren(...['', 'unread', 'reading', 'finished'].map((s) => chip(s ? STATE_LABEL[s] : 'Any state', stateFilter === s, () => { stateFilter = s; paintList(); })));
+  }
+
   // ---- rendering
   function paintList() {
     const isBooks = filter === 'books';
@@ -177,9 +227,13 @@ export function createLibrary(cb) {
       cont.replaceChildren();
       return;
     }
-    const shown = sortItems(searchItems(filterItems(items, filter), query), sort);
+    let base = searchItems(filterItems(items, filter), query);
+    if (shelfFilter) base = base.filter((it) => recOf(it)?.collections.includes(shelfFilter));
+    if (stateFilter) base = base.filter((it) => stateOf(it) === stateFilter);
+    const shown = sortItems(base, sort);
+    paintChips();
     count.textContent = `${shown.length} ${shown.length === 1 ? 'item' : 'items'}`;
-    list.replaceChildren(...shown.map(row));
+    list.replaceChildren(...shown.map(layout === 'grid' ? card : row));
     // Continue card: the last item opened, when nothing narrows the list.
     cont.replaceChildren();
     const last = sortItems(items, 'recent')[0];
@@ -195,9 +249,10 @@ export function createLibrary(cb) {
           h('p', { class: 'empty-title', text: 'Nothing here yet.' }),
           h('p', { class: 'empty-sub', text: 'Pages, documents and text will wait here.' }),
           h('p', { class: 'empty-sub', text: 'Tap Add, or share a page from Chrome.' }),
+          cb.onFindBooks ? h('button', { class: 'btn btn-secondary empty-find', attrs: { type: 'button' }, on: { click: () => cb.onFindBooks() } }, icon('book', 20), h('span', { text: 'Find free books' })) : null,
         );
-      } else if (query) {
-        empty.append(h('p', { class: 'empty-title', text: 'No matches.' }), h('p', { class: 'empty-sub', text: `Nothing in your library matches "${query.trim()}".` }));
+      } else if (query || shelfFilter || stateFilter) {
+        empty.append(h('p', { class: 'empty-title', text: 'No matches.' }), h('p', { class: 'empty-sub', text: query ? `Nothing in your library matches "${query.trim()}".` : 'Nothing is on that shelf with that reading state yet.' }));
       } else {
         empty.append(h('p', { class: 'empty-sub', text: EMPTY_FILTER[filter] ?? '' }));
       }
@@ -212,7 +267,7 @@ export function createLibrary(cb) {
       img.addEventListener('error', () => t.replaceChildren(icon('book', 22)));
       return t;
     }
-    return h('span', { class: 'tile' }, icon(KIND_ICON[it.kind] ?? 'text', 22));
+    return h('span', { class: 'tile' }, icon(it.book ? 'book' : (KIND_ICON[it.kind] ?? 'text'), 22));
   }
   function ring(p) {
     const r = 11;
@@ -238,7 +293,7 @@ export function createLibrary(cb) {
     svg.append(mk('ring-bg'), arc);
     return svg;
   }
-  const metaOf = (it) => [it.kind === 'text' ? 'Pasted text' : it.source, relativeDay(it.openedAt)].filter(Boolean).join(' · ');
+  const metaOf = (it) => [it.kind === 'text' ? 'Pasted text' : it.source, stateOf(it) === 'finished' ? 'Finished' : relativeDay(it.openedAt)].filter(Boolean).join(' · ');
   const pctOf = (it) => Math.round((it.progress ?? 0) * 100);
 
   function continueCard(it) {
@@ -276,7 +331,32 @@ export function createLibrary(cb) {
     return li;
   }
 
-  function wireRow(li, main, it) {
+  /** A cover card for the grid view. */
+  function card(it) {
+    const title = it.title || 'Untitled';
+    const pct = pctOf(it);
+    const isSel = selected.has(it.id);
+    const st = stateOf(it);
+    const art = it.cover
+      ? h('img', { class: 'card-cover', attrs: { src: it.cover, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' } })
+      : h('span', { class: 'card-blank' }, icon(it.book ? 'book' : (KIND_ICON[it.kind] ?? 'text'), 28), h('span', { class: 'card-blank-title', text: title }));
+    if (it.cover) art.addEventListener('error', () => art.replaceWith(h('span', { class: 'card-blank' }, icon('book', 28))));
+    const main = h('button', {
+      class: 'card-open',
+      attrs: { type: 'button', 'aria-label': `${title}${pct ? `, ${pct} percent read` : ''}${st === 'finished' ? ', finished' : ''}`, ...(selecting ? { role: 'checkbox', 'aria-checked': String(isSel) } : {}) },
+      data: selecting ? {} : { sound: 'none' },
+    },
+    h('span', { class: 'card-art' }, art,
+      selecting ? h('span', { class: `check card-check${isSel ? ' on' : ''}`, attrs: { 'aria-hidden': 'true' } }, isSel ? icon('check', 18) : null) : null,
+      st === 'finished' ? h('span', { class: 'card-badge', text: 'Finished' }) : null),
+    h('span', { class: 'card-title', text: title }),
+    h('span', { class: 'bar-track', attrs: { 'aria-hidden': 'true' } }, h('span', { attrs: { style: `width:${pct}%` } })));
+    const li = h('li', { class: `lib-card${isSel ? ' is-selected' : ''}` }, main);
+    wireRow(li, main, it, { swipe: false });
+    return li;
+  }
+
+  function wireRow(li, main, it, { swipe = true } = {}) {
     let sx = 0, sy = 0, dx = 0, mode = '', timer = 0, longed = false, id = -1;
     const reset = (animate) => {
       main.style.transition = animate ? 'transform 160ms cubic-bezier(.2,.8,.2,1)' : 'none';
@@ -302,7 +382,7 @@ export function createLibrary(cb) {
         if (Math.abs(my) > 10) { mode = 'scroll'; clearTimeout(timer); return; }
         if (Math.abs(mx) > 10 && !selecting) {
           clearTimeout(timer);
-          if (mx < 0) { mode = 'swipe'; main.setPointerCapture?.(e.pointerId); li.classList.add('swiping'); }
+          if (mx < 0 && swipe) { mode = 'swipe'; main.setPointerCapture?.(e.pointerId); li.classList.add('swiping'); }
           else mode = 'scroll';
         }
       }
@@ -395,6 +475,7 @@ export function createLibrary(cb) {
   }
 
   paintSort();
+  paintView();
   setFilter('all');
 
   return {
@@ -427,6 +508,12 @@ export function createLibrary(cb) {
       paintList();
     },
     reloadBooks() { if (filter === 'books') loadBooks(); },
+    /** Shelves for the chips and the reading state of each item: collections [{id, name, color}], records [{itemKey, collections, state}]. */
+    setShelves({ collections = [], records = [] } = {}) {
+      shelves = { collections, byKey: new Map(records.map((r) => [r.itemKey, r])) };
+      paintList();
+    },
+    clearSelection() { if (selecting) endSelect(); },
     setMini(s) {
       mini.set(s);
       el.classList.toggle('has-mini', Boolean(s));

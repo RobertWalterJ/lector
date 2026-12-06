@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.robertwalterj.lector;
+
+import android.content.Context;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream;
+
+/**
+ * The neural voices Lector can download, and the code that downloads, verifies and unpacks them.
+ *
+ * Voices are grouped into packs: one download, one folder under files/voices/, one or more voices.
+ * (Kokoro is one pack with several speakers.) The release assets come from the sherpa-onnx
+ * "tts-models" GitHub release. Each pack has a pinned size and SHA-256, checked BEFORE anything is
+ * unpacked. A pack is "installed" when its folder holds the marker file ".ok", which is written last.
+ * Do not add a voice here without checking its licence allows free redistribution and commercial use.
+ */
+final class VoiceCatalog {
+
+    static final String RELEASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/";
+
+    /** One downloadable archive. */
+    static final class Pack {
+        final String id;        // also the archive name without .tar.bz2, and the folder name
+        final String family;    // "kokoro" or "vits" (Piper voices run on the VITS config)
+        final long bytes;       // exact archive size
+        final String sha256;
+        final String model;     // model file name inside the pack folder
+        final String voicesFile; // kokoro only: voices.bin
+        Pack(String id, String family, long bytes, String sha256, String model, String voicesFile) {
+            this.id = id;
+            this.family = family;
+            this.bytes = bytes;
+            this.sha256 = sha256;
+            this.model = model;
+            this.voicesFile = voicesFile;
+        }
+        String url() { return RELEASE + id + ".tar.bz2"; }
+        int sizeMB() { return (int) Math.round(bytes / 1_048_576.0); }
+    }
+
+    /** One voice the reader can pick. */
+    static final class Voice {
+        final String id;      // what JS uses, e.g. "neural:kokoro-bella"
+        final String name;
+        final String lang;    // BCP-47
+        final String pack;
+        final int sid;        // speaker id inside the pack
+        final String quality; // "natural" (Kokoro) or "good" (Piper)
+        final String licence;
+        Voice(String id, String name, String lang, String pack, int sid, String quality, String licence) {
+            this.id = id;
+            this.name = name;
+            this.lang = lang;
+            this.pack = pack;
+            this.sid = sid;
+            this.quality = quality;
+            this.licence = licence;
+        }
+    }
+
+    static final Pack[] PACKS = {
+        // Kokoro v0.19, English, int8. Apache-2.0 (the archive carries the licence file). 11 speakers.
+        new Pack("kokoro-int8-en-v0_19", "kokoro", 103248205L,
+            "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd", "model.int8.onnx", "voices.bin"),
+        // Piper en_GB alba, medium. Voice data CC BY 4.0 (University of Edinburgh); credit is in THIRD_PARTY_NOTICES.
+        new Pack("vits-piper-en_GB-alba-medium", "vits", 67212349L,
+            "fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1", "en_GB-alba-medium.onnx", null),
+        // Piper en_GB cori, medium. Public domain (LibriVox recordings).
+        new Pack("vits-piper-en_GB-cori-medium", "vits", 67257412L,
+            "49c9a5361bbdd95d7ca9687c4de11e5908481f65e7c7c368960df79949fdac2b", "en_GB-cori-medium.onnx", null),
+        // Piper en_US joe, medium. CC0 (Nabu Casa voice datasets).
+        new Pack("vits-piper-en_US-joe-medium", "vits", 67169394L,
+            "261b903a1fb2ce621e2b5b14233cd41223c3b9f9590f896c11daee4df22d9bd3", "en_US-joe-medium.onnx", null),
+    };
+
+    // Kokoro v0.19 speaker order (sherpa-onnx docs): 0 af, 1 af_bella, 2 af_nicole, 3 af_sarah, 4 af_sky,
+    // 5 am_adam, 6 am_michael, 7 bf_emma, 8 bf_isabella, 9 bm_george, 10 bm_lewis.
+    static final Voice[] VOICES = {
+        new Voice("neural:kokoro-bella", "Bella (American)", "en-US", "kokoro-int8-en-v0_19", 1, "natural", "Apache-2.0"),
+        new Voice("neural:kokoro-michael", "Michael (American)", "en-US", "kokoro-int8-en-v0_19", 6, "natural", "Apache-2.0"),
+        new Voice("neural:kokoro-emma", "Emma (British)", "en-GB", "kokoro-int8-en-v0_19", 7, "natural", "Apache-2.0"),
+        new Voice("neural:piper-alba", "Alba (Scottish)", "en-GB", "vits-piper-en_GB-alba-medium", 0, "good", "CC-BY-4.0"),
+        new Voice("neural:piper-cori", "Cori (English)", "en-GB", "vits-piper-en_GB-cori-medium", 0, "good", "Public domain"),
+        new Voice("neural:piper-joe", "Joe (American)", "en-US", "vits-piper-en_US-joe-medium", 0, "good", "CC0"),
+    };
+
+    private VoiceCatalog() {}
+
+    static Voice voice(String id) {
+        for (Voice v : VOICES) if (v.id.equals(id)) return v;
+        return null;
+    }
+
+    static Pack pack(String id) {
+        for (Pack p : PACKS) if (p.id.equals(id)) return p;
+        return null;
+    }
+
+    static boolean isNeural(String voiceId) {
+        return voiceId != null && voiceId.startsWith("neural:");
+    }
+
+    static File voicesRoot(Context ctx) {
+        return new File(ctx.getFilesDir(), "voices");
+    }
+
+    static File packDir(Context ctx, Pack p) {
+        return new File(voicesRoot(ctx), p.id);
+    }
+
+    static boolean installed(Context ctx, Pack p) {
+        return new File(packDir(ctx, p), ".ok").isFile();
+    }
+
+    /** Removes a pack (all the voices in it). Safe to call when it is not installed. */
+    static void remove(Context ctx, Pack p) {
+        deleteTree(packDir(ctx, p));
+        deleteTree(new File(voicesRoot(ctx), p.id + ".tmp"));
+        new File(voicesRoot(ctx), p.id + ".tar.bz2.part").delete();
+    }
+
+    static void deleteTree(File f) {
+        if (!f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        f.delete();
+    }
+
+    /** Progress callback: phase is "download", "verify" or "unpack". */
+    interface Progress {
+        void on(String phase, long done, long total);
+    }
+
+    /**
+     * Downloads (resuming a partial file if there is one), verifies the SHA-256, unpacks into a
+     * temporary folder and renames it into place. Throws IOException on any failure, including
+     * "hash-mismatch" (the bad file is deleted) and "canceled".
+     */
+    static void install(Context ctx, Pack p, AtomicBoolean cancel, Progress progress) throws IOException {
+        if (installed(ctx, p)) return;
+        File root = voicesRoot(ctx);
+        if (!root.isDirectory() && !root.mkdirs()) throw new IOException("storage");
+        File part = new File(root, p.id + ".tar.bz2.part");
+        download(p, part, cancel, progress);
+
+        progress.on("verify", 0, p.bytes);
+        String got = sha256(part, cancel);
+        if (!got.equalsIgnoreCase(p.sha256)) {
+            part.delete();
+            throw new IOException("hash-mismatch");
+        }
+        progress.on("verify", p.bytes, p.bytes);
+
+        File tmp = new File(root, p.id + ".tmp");
+        deleteTree(tmp);
+        try {
+            unpack(part, tmp, p.bytes, cancel, progress);
+            if (!new File(tmp, p.model).isFile()) throw new IOException("bad-archive");
+            File dest = packDir(ctx, p);
+            deleteTree(dest);
+            if (!tmp.renameTo(dest)) throw new IOException("storage");
+            if (!new File(dest, ".ok").createNewFile()) throw new IOException("storage");
+        } catch (IOException | RuntimeException e) {
+            deleteTree(tmp);
+            throw e;
+        }
+        part.delete();
+    }
+
+    private static void download(Pack p, File part, AtomicBoolean cancel, Progress progress) throws IOException {
+        long have = part.isFile() ? part.length() : 0;
+        if (have > p.bytes) {
+            part.delete();
+            have = 0;
+        }
+        if (have == p.bytes) {
+            progress.on("download", have, p.bytes);
+            return;
+        }
+        HttpURLConnection c = open(p.url(), have);
+        try {
+            int code = c.getResponseCode();
+            if (code == 416) { // the partial file is not usable; start again
+                part.delete();
+                c.disconnect();
+                have = 0;
+                c = open(p.url(), 0);
+                code = c.getResponseCode();
+            }
+            if (code == 200) have = 0; // the server ignored the range: it is sending everything
+            else if (code != 206) throw new IOException("http-" + code);
+            try (InputStream in = new BufferedInputStream(c.getInputStream(), 1 << 16);
+                 OutputStream out = new FileOutputStream(part, have > 0)) {
+                byte[] buf = new byte[1 << 16];
+                long done = have;
+                long lastReport = 0;
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (cancel.get()) throw new IOException("canceled"); // the .part file is kept for next time
+                    out.write(buf, 0, n);
+                    done += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastReport > 250) {
+                        lastReport = now;
+                        progress.on("download", done, p.bytes);
+                    }
+                }
+                progress.on("download", done, p.bytes);
+            }
+        } finally {
+            c.disconnect();
+        }
+        if (part.length() != p.bytes) throw new IOException("incomplete"); // the next try resumes
+    }
+
+    /** Opens the URL, following redirects by hand (GitHub sends assets to another host). No credentials are ever sent. */
+    private static HttpURLConnection open(String url, long from) throws IOException {
+        String current = url;
+        for (int hops = 0; hops < 6; hops++) {
+            HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
+            c.setInstanceFollowRedirects(false);
+            c.setConnectTimeout(15_000);
+            c.setReadTimeout(30_000);
+            c.setRequestProperty("User-Agent", "Lector");
+            if (from > 0) c.setRequestProperty("Range", "bytes=" + from + "-");
+            int code = c.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null || !loc.startsWith("https://")) throw new IOException("redirect");
+                current = loc;
+                continue;
+            }
+            return c;
+        }
+        throw new IOException("redirect");
+    }
+
+    static String sha256(File f, AtomicBoolean cancel) throws IOException {
+        try (InputStream in = new BufferedInputStream(new FileInputStream(f), 1 << 16)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (cancel != null && cancel.get()) throw new IOException("canceled");
+                md.update(buf, 0, n);
+            }
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format(Locale.ROOT, "%02x", b));
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
+    }
+
+    /** Unpacks a .tar.bz2 into dest, dropping the single top-level folder and refusing any path that escapes dest. */
+    private static void unpack(File archive, File dest, long total, AtomicBoolean cancel, Progress progress) throws IOException {
+        if (!dest.mkdirs()) throw new IOException("storage");
+        String destPath = dest.getCanonicalPath() + File.separator;
+        long lastReport = 0;
+        long entries = 0;
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(
+                new BZip2CompressorInputStream(new BufferedInputStream(new FileInputStream(archive), 1 << 16)))) {
+            TarArchiveEntry e;
+            while ((e = tar.getNextEntry()) != null) {
+                if (cancel.get()) throw new IOException("canceled");
+                String name = e.getName();
+                int slash = name.indexOf('/');
+                if (slash < 0) continue; // the top folder itself
+                String rel = name.substring(slash + 1);
+                if (rel.isEmpty()) continue;
+                File out = new File(dest, rel);
+                if (!out.getCanonicalPath().startsWith(destPath)) throw new IOException("bad-archive");
+                if (e.isDirectory()) {
+                    out.mkdirs();
+                } else if (e.isFile()) {
+                    File parent = out.getParentFile();
+                    if (parent != null) parent.mkdirs();
+                    try (OutputStream os = new FileOutputStream(out)) {
+                        byte[] buf = new byte[1 << 16];
+                        int n;
+                        while ((n = tar.read(buf)) != -1) os.write(buf, 0, n);
+                    }
+                } // links and devices are ignored
+                entries++;
+                long now = System.currentTimeMillis();
+                if (now - lastReport > 250) {
+                    lastReport = now;
+                    // The unpack size is not known up front; report entries as a rough pulse.
+                    progress.on("unpack", entries, -1);
+                }
+            }
+        }
+    }
+
+    /** All voices as plain data for the plugin. */
+    static List<Voice> all() {
+        List<Voice> list = new ArrayList<>();
+        for (Voice v : VOICES) list.add(v);
+        return list;
+    }
+}

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Our own sample, shaped like a Project Gutenberg search result page (invented books). -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+  <id>https://www.gutenberg.org/ebooks/search.opds/?query=lantern</id>
+  <title>lantern</title>
+  <updated>2026-01-01T00:00:00+00:00</updated>
+  <link rel="self" href="/ebooks/search.opds/?query=lantern" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <link rel="next" href="/ebooks/search.opds/?query=lantern&amp;start_index=26" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <opensearch:itemsPerPage>25</opensearch:itemsPerPage>
+  <entry>
+    <updated>2025-06-01T08:00:00+00:00</updated>
+    <title>The Lantern Keeper</title>
+    <content type="text">A. Example</content>
+    <id>urn:gutenberg:90001:2</id>
+    <link type="application/atom+xml;type=entry;profile=opds-catalog" rel="alternate" href="/ebooks/90001.opds" title="Go to book"/>
+    <link type="image/jpeg" rel="http://opds-spec.org/image/thumbnail" href="//www.gutenberg.org/cache/epub/90001/pg90001.cover.small.jpg"/>
+    <link type="image/jpeg" rel="http://opds-spec.org/image" href="//www.gutenberg.org/cache/epub/90001/pg90001.cover.medium.jpg"/>
+  </entry>
+  <entry>
+    <updated>2025-05-01T08:00:00+00:00</updated>
+    <title>Lantern Light on the Lake</title>
+    <content type="text">B. Sample, C. Example</content>
+    <id>urn:gutenberg:90002:2</id>
+    <link type="application/atom+xml;type=entry;profile=opds-catalog" rel="alternate" href="/ebooks/90002.opds" title="Go to book"/>
+    <link type="image/jpeg" rel="http://opds-spec.org/image/thumbnail" href="//www.gutenberg.org/cache/epub/90002/pg90002.cover.small.jpg"/>
+  </entry>
+</feed>

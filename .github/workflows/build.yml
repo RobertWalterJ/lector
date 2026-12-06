@@ -50,6 +50,8 @@ jobs:
         run: |
           npm ci --ignore-scripts
           cd mobile && npm ci --ignore-scripts
+      - name: sherpa-onnx library for the neural voices (pinned version, SHA-256 checked)
+        run: mobile/scripts/fetch-sherpa-onnx.sh
       - name: Build the web layer and copy it into the Android project
         working-directory: mobile
         run: |

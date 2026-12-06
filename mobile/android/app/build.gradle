@@ -15,7 +15,12 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         // CI passes the run number so each build installs over the last one.
         versionCode((System.getenv("LECTOR_VERSION_CODE") ?: "1") as Integer)
-        versionName "0.6.1"
+        versionName "0.7.0"
+        // The neural voices ship arm64-v8a only (every current phone). The sherpa-onnx AAR carries four
+        // ABIs (about 150 MB of native libraries); this keeps just the one, and drops x86 emulators.
+        ndk {
+            abiFilters "arm64-v8a"
+        }
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -63,8 +68,17 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    // Reader service (workstream A): media session and notification style, tar.bz2 unpacking for voice
+    // downloads, and the sherpa-onnx neural voice engine. The AAR is NOT in git: CI (and
+    // mobile/scripts/fetch-sherpa-onnx.sh locally) downloads it, checked against a pinned SHA-256.
+    implementation "androidx.media:media:1.7.1"
+    implementation "org.apache.commons:commons-compress:1.27.1"
+    implementation files('libs/sherpa-onnx-2.0.3.aar')
     // Google Identity Services: AuthorizationClient, for the optional Google Play Books connection.
     implementation "com.google.android.gms:play-services-auth:21.3.0"
+    // Scanned pages (workstream D): ML Kit text recognition v2, Latin script, model bundled in the app
+    // (on-device, no download, nothing sent to Google).
+    implementation "com.google.mlkit:text-recognition:16.0.1"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

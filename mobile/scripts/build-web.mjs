@@ -28,9 +28,14 @@ const nodeOnlyEmpty = {
 };
 
 await build({
-  entryPoints: { app: join(web, 'main.js') },
+  // book: the book loader and foliate-js. Its own file, imported only when a book opens.
+  entryPoints: { app: join(web, 'main.js'), book: join(web, 'lib/book.js') },
   outdir: www,
   bundle: true,
+  // Code split: Word (mammoth) and the book loader (lib/book.js) are imported on demand, so they
+  // land in their own files and the first screen does not pay for them.
+  splitting: true,
+  chunkNames: 'chunks/[name]-[hash]',
   format: 'esm',
   platform: 'browser',
   target: 'chrome120',

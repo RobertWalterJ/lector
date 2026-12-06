@@ -64,3 +64,32 @@ export function openContents({ doc, index, onJump, pageMap }) {
     },
   });
 }
+
+/**
+ * The book's own contents (foliate's table of contents): chapters and sub-chapters. Tap to go there.
+ * @param {{toc: {label: string, href: string, level: number}[], now?: string, onGo: (href: string) => void}} o
+ */
+export function openBookContents({ toc, now = '', onGo }) {
+  return openSheet({
+    title: 'Contents',
+    build(body, api) {
+      if (!toc.length) {
+        body.append(h('p', { class: 'sheet-text', text: 'This book has no contents list. Use Go to, or turn the pages.' }));
+        return;
+      }
+      const base = Math.min(...toc.map((x) => x.level || 0));
+      const list = h('ul', { class: 'toc' });
+      let nowEl = null;
+      for (const e of toc) {
+        const depth = Math.min(3, Math.max(0, (e.level || 0) - base));
+        const isNow = now && e.href === now;
+        const btn = h('button', { class: `toc-row depth-${depth}${isNow ? ' is-now' : ''}`, attrs: { type: 'button', ...(isNow ? { 'aria-current': 'true' } : {}) }, on: { click: () => { api.close(); onGo(e.href); } } },
+          h('span', { class: 'toc-text', text: e.label }));
+        if (isNow) nowEl = btn;
+        list.append(h('li', {}, btn));
+      }
+      body.append(list);
+      requestAnimationFrame(() => nowEl?.scrollIntoView({ block: 'center' }));
+    },
+  });
+}

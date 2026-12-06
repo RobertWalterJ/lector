@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Lector for Android: the phone screens. This file owns the state and wires the platform
 // (share-in, back button, keep awake, native voice) to the shared reading engine.
-// State flow: prefs (localStorage) and recent items (IndexedDB) are the only stored state. The
-// PlaybackController owns the sentence position and playback state; its events drive the reading
+// State flow: prefs (localStorage), recent items and shelves (IndexedDB) are the only stored state. The
+// reading controller (the native Reader service on the phone, the per-sentence PlaybackController in a
+// browser) owns the sentence position and playback state; its events drive the reading
 // surface (lamp and word), the transport bar and the saved position. The UI never holds a second
 // copy of the position.
 import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
@@ -10,7 +11,7 @@ import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import { App } from '@capacitor/app';
 import { KeepAwake } from '@capacitor-community/keep-awake';
 import { h } from '../../src/shared/dom.js';
-import { PACING, SPEED } from '../../src/constants.js';
+import { PACING, READER, SPEED } from '../../src/constants.js';
 import { PlaybackController, STATES } from '../../src/playback/controller.js';
 import { buildDocument, charsRemaining, formatTimeLeft, sentenceAt } from '../../src/playback/document-model.js';
 import { ReadingSurface } from '../../src/reader/reading-surface.js';
@@ -18,6 +19,13 @@ import { applyPronunciations, compileRules } from '../../src/pronunciation/dicti
 import { blocksFromText } from '../../src/extractor/blocks.js';
 import general from '../../src/pronunciation/packs/general.json';
 import { NativeTtsEngine } from './lib/native-tts-engine.js';
+import { buildQueue, fromVoiceId, isNeuralVoice, pickController, toVoiceId } from './lib/native-reader.js';
+import { MAX_CLIP_MS, buildSpec, createExporter, estimateSpeechMs, exportErrorCopy, normalizeChapters, sentencesWithinLimit } from './lib/exporter.js';
+import { createCatalogue } from './lib/catalogue.js';
+import { createShelves } from './lib/collections.js';
+import { blobToCoverDataUrl, pdfCoverDataUrl } from './lib/covers.js';
+import { joinScans } from './lib/ocr.js';
+import { ocrBookPages } from './lib/comic-ocr.js';
 import { ArticleError, fetchArticle, hostOf } from './lib/article.js';
 import { interpretShared, isPlayBooksShare, firstWords } from './lib/shared-input.js';
 import { openFileBytes, DocumentError, typeLabel } from './lib/documents.js';
@@ -38,14 +46,19 @@ import { createLibrary } from './ui/library.js';
 import { createReader } from './ui/reader.js';
 import { closeTop, hasSheet } from './ui/sheet.js';
 import { createSettings, openTextView } from './ui/settings.js';
-import { openAddSheet, openPlayBooksNotice, ACCEPT } from './ui/add-sheet.js';
+import { openAddSheet, openPlayBooksNotice, ACCEPT, BOOK_EXTENSIONS } from './ui/add-sheet.js';
 import { openActionList } from './ui/action-list.js';
-import { openContents, currentHeading } from './ui/contents.js';
+import { openContents, openBookContents, currentHeading } from './ui/contents.js';
 import { openGoToPage } from './ui/goto-sheet.js';
 import { openSearchSheet } from './ui/search-sheet.js';
 import { openNotesSheet, openNoteEditor } from './ui/notes-sheet.js';
 import { openQuickSheet } from './ui/quick-sheet.js';
 import { toast } from './ui/toast.js';
+import { openVoicesSheet, SAMPLE_TEXT } from './ui/voices-sheet.js';
+import { openProgressSheet } from './ui/progress-sheet.js';
+import { openShareSheet, durationLabel, textWithSource } from './ui/share-sheet.js';
+import { openCatalogueSheet } from './ui/catalogue-sheet.js';
+import { openShelfEditor, openShelfPicker } from './ui/shelf-sheets.js';
 import { haptic } from './ui/controls.js';
 import { pageChanged, skipsIn } from './lib/sound-cues.js';
 import { sound } from './lib/sound.js';
@@ -54,6 +67,8 @@ const ShareIn = registerPlugin('ShareIn');
 const FileIn = registerPlugin('FileIn'); // native only: a file shared from another app
 const GoogleAuth = registerPlugin('GoogleAuth'); // native only: Google sign-in for Play Books
 const Updater = registerPlugin('Updater'); // native only: self-update from the private GitHub page
+const Reader = registerPlugin('Reader'); // native only: the reading service (natural voices, lock screen, screen off)
+const Exporter = registerPlugin('Exporter'); // native only: audio files, quote cards, quote videos, the share sheet
 const native = Capacitor.isNativePlatform();
 const quiet = (fn) => {
   try {
@@ -96,8 +111,12 @@ const notes = createNotes();
 const docCache = createDocCache();
 const fileStore = createFileStore(); // the original PDFs, for Pages view
 const books = createGoogleBooks({ auth: GoogleAuth, http: CapacitorHttp });
-const engine = new NativeTtsEngine(TextToSpeech);
-const controller = new PlaybackController(engine);
+const shelves = createShelves(); // collections, tags and reading state
+const catalogue = createCatalogue({ http: CapacitorHttp });
+let exporter = createExporter(native ? Exporter : null);
+const engine = new NativeTtsEngine(TextToSpeech); // lists the phone's voices, and reads in a browser preview
+// The native reader on the phone; the per-sentence controller in a browser or if the plugin is missing.
+const controller = pickController({ plugin: Reader, capacitor: Capacitor, fallback: () => new PlaybackController(engine) });
 controller.setSpeed(prefs.speed);
 controller.setParagraphPause(prefs.paragraphPauseMs);
 
@@ -113,18 +132,26 @@ let academic = false;
 let keepAlive = false; // reading continues behind the Library (mini player)
 let booksConnected = false;
 let pageMap = buildPageMap(null); // which page each sentence is on (PDFs only)
-let pagesFor = null; // the library item whose PDF the page view holds
+let pagesFor = null; // the library item whose PDF or book the page view holds
+let bookOpened = null; // lib/book.js openBook() result for the open book, while its pages are wanted
+let bookWhere = null; // {fraction, label, current, total} from the book's pages
+let libraryItems = []; // the last list the library showed
 
 let activeRules = null; // the compiled rules the controller reads with, to spot what academic mode skips
 const rebuildRules = () => loadRules(prefs, academic).then((r) => { activeRules = r; controller.setRules(r); });
 rebuildRules();
 
-engine.pickVoice(prefs.voiceURI).then((v) => {
-  if (v) {
-    currentVoice = v.uri;
-    controller.setVoice(v.uri);
-  }
-}).catch(() => {});
+if (controller.kind === 'native' && isNeuralVoice(prefs.voiceURI)) {
+  currentVoice = prefs.voiceURI;
+  controller.setVoice(currentVoice);
+} else {
+  engine.pickVoice(prefs.voiceURI).then((v) => {
+    if (v) {
+      currentVoice = v.uri;
+      controller.setVoice(v.uri);
+    }
+  }).catch(() => {});
+}
 
 const phoneDark = matchMedia('(prefers-color-scheme: dark)');
 const shownPrefs = () => effectivePrefs(prefs, phoneDark.matches);
@@ -149,6 +176,10 @@ const library = createLibrary({
   },
   onGetBook: () => openExternal('https://play.google.com/books'),
   onConnect: () => connectBooks(),
+  onFindBooks: () => openFindBooks(),
+  onShelve: (ids) => openShelves(ids),
+  onNewShelf: () => newShelf(),
+  onManageShelf: (id) => manageShelf(id),
   loadBooks: async () => {
     const shelves = await books.shelves();
     return Promise.all(shelves.slice(0, 8).map(async (shelf) => ({ shelf, volumes: await books.volumes(shelf.id) })));
@@ -164,6 +195,11 @@ const reader = createReader({
   onMore: () => openOverflow(),
   onPlay: () => {
     if (finished) finished = false;
+    // Pages turned away from the band: read from the top of the page on screen.
+    if (reader.mode === 'book' && reader.book.away && !isActive()) {
+      const at = reader.book.visibleSentence();
+      if (at >= 0) { reader.book.resetAway(); reader.setAway(false); goTo(at); }
+    }
     controller.togglePlayPause();
     playPauseSound();
   },
@@ -185,10 +221,19 @@ const reader = createReader({
     setSpeed(SPEED.PRESETS[(at + 1) % SPEED.PRESETS.length]);
   },
   onSleep: () => openSleep(),
-  onReturn: () => (reader.mode === 'pages' ? reader.pages.returnToCurrent() : surface.returnToCurrent()),
+  onReturn: () => (reader.mode === 'pages' ? reader.pages.returnToCurrent() : reader.mode === 'book' ? reader.book.returnToCurrent() : surface.returnToCurrent()),
   onRetry: () => retryFn?.(),
   onSeek: (i) => goTo(i),
   previewFor: (i) => whereIs(i),
+  loadBook: () => loadBookLib(),
+  onBookTap: (i) => {
+    controller.jumpTo(i);
+    if (!isActive()) controller.play({ fromGesture: true });
+  },
+  onBookPress: (i) => { haptic(10); openSentenceActions(i); },
+  onBookBlank: () => reader.setFocus(!reader.focus),
+  onBookAway: (a) => reader.setAway(a),
+  onBookWhere: (w) => { bookWhere = w; if (lastDetail) paintPosition(lastDetail); },
 });
 
 const surface = new ReadingSurface(reader.reading);
@@ -210,6 +255,8 @@ const settings = createSettings({
     controller.setVoice(uri);
   },
   onPreview: (uri) => previewVoice(uri),
+  openVoices: controller.kind === 'native' ? () => openVoices() : null,
+  voiceLabel: () => voiceLabel(),
   onBack: () => closeSettings(),
   onClearRecent: () => confirmClear(),
   onBackup: () => backUp(),
@@ -238,6 +285,8 @@ function applyAllPrefs() {
   surface.applyPrefs(p);
   reader.applyPrefs(p);
   reader.pages.setNight(p.background === 'night');
+  const look = READER.BACKGROUNDS[p.background] ?? {};
+  reader.book.applyPrefs(p, p.background === 'night', { bg: look.bg, ink: look.ink });
   // The shared surface sets spacing from its multiplier; the phone's own letter spacing (em) wins.
   for (const k of ['--read-ls', '--read-ws']) reader.reading.style.setProperty(k, reader.el.style.getPropertyValue(k));
 }
@@ -272,10 +321,13 @@ async function refreshLibrary() {
   let items = [];
   try {
     items = await history.list();
+    libraryItems = items;
     library.refresh(items, { sort: prefs.librarySort });
   } catch {
+    libraryItems = [];
     library.refresh([]);
   }
+  refreshShelves();
   paintMini();
   syncShortcuts(items);
 }
@@ -310,8 +362,7 @@ function showHome() {
   }
   retryFn = null;
   reader.setStatus(null);
-  reader.pages.close(); // page images go back to the phone while the Library is showing
-  pagesFor = null;
+  closePages(); // page images go back to the phone while the Library is showing
   showView('library');
   refreshLibrary();
 }
@@ -323,6 +374,8 @@ function showReader() {
   // Leaving the reader gave the page images back to the phone; bring them back.
   if (reader.mode === 'pages' && !reader.pages.isOpen) {
     setReadMode('pages', { persist: false }).then((ok) => { if (!ok) setReadMode('text', { persist: false }); });
+  } else if (reader.mode === 'book' && !reader.book.isOpen) {
+    setReadMode('book', { persist: false }).then((ok) => { if (!ok) setReadMode('text', { persist: false }); });
   }
 }
 
@@ -347,12 +400,12 @@ function paintMini() {
 }
 
 // ---- reading ----------------------------------------------------------------------------------
-async function startReading({ id, kind, url = '', title, source, blocks, notes: docNotes = null, position = 0, autoplay = true, cover = '', origin = '', academic: wantAcademic, pdf = null, view, token = ++openToken }) {
+async function startReading({ id, kind, url = '', title, source, blocks, notes: docNotes = null, position = 0, autoplay = true, cover = '', origin = '', academic: wantAcademic, pdf = null, view, author = '', book = null, opened = null, token = ++openToken }) {
   const doc = buildDocument(blocks, { title, source });
   if (!doc.sentences.length) return showError('no-text', null, token);
   const startAt = position >= doc.sentences.length - 1 ? 0 : position;
   try {
-    id ??= await history.save({ kind, url, title, source, blocks, notes: docNotes, sentences: doc.sentences.length, cover, origin, pdf });
+    id ??= await history.save({ kind, url, title, source, blocks, notes: docNotes, sentences: doc.sentences.length, cover, origin, pdf, author, book });
   } catch {
     id = null; // the page still reads if the recent list cannot be written
   }
@@ -361,7 +414,9 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   clearSleep();
   keepAlive = false;
   currentId = id;
-  currentItem = { kind, url, title, source, notes: docNotes, cover, pdf };
+  currentItem = { kind, url, title, source, notes: docNotes, cover, pdf, author, book };
+  bookWhere = null;
+  if (id) markReading(id, { title, author });
   doc.outline = pdf?.outline ?? [];
   doc.pageSizes = pdf?.pageSizes ?? null;
   pageMap = buildPageMap(doc);
@@ -377,15 +432,17 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   headStarts = new Set(sectionStarts(doc));
   sound.play('open');
   surface.clear();
-  reader.pages.close();
-  pagesFor = null;
+  closePages();
+  bookOpened = opened;
   reader.setMode('text');
   reader.setAway(false);
   reader.setTicks(sectionStarts(doc));
   reader.setFocus(false);
   reader.setHeader(source || 'Pasted text', title);
   reader.setStatus(null);
-  reader.setNotice(noticeFor(docNotes));
+  reader.setNotice(noticeFor(docNotes), scanAction(docNotes, pdf));
+  // The lock screen shows the title, the author or site, and the cover when there is one.
+  controller.setMeta?.({ title, subtitle: author || (kind === 'url' ? source : ''), artworkPath: cover });
   controller.setDocument(doc, startAt);
   showView('reader');
   await surface.render(doc);
@@ -396,6 +453,10 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
     const ok = await setReadMode('pages', { persist: false });
     if (!ok && token === openToken) toast('Open the file again to see its pages.');
     if (token !== openToken) return;
+  } else if (book?.sectionOf?.length && (view === 'book' || (view === undefined && prefs.pdfView === 'pages'))) {
+    const ok = await setReadMode('book', { persist: false });
+    if (!ok && token === openToken) toast('Open the book again to see its pages.');
+    if (token !== openToken) return;
   }
   if (autoplay) controller.play({ fromGesture: false });
 }
@@ -405,8 +466,8 @@ async function openRecent(id) {
   if (id === currentId && controller.doc) return showReader();
   const item = await history.get(id).catch(() => null);
   if (!item || !item.blocks) return refreshLibrary();
-  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: item.position ?? 0, cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined, pdf: item.pdf ?? null, view: item.view });
-  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin, pdf: item.pdf }).then(() => syncShortcuts()).catch(() => {});
+  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: item.position ?? 0, cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined, pdf: item.pdf ?? null, view: item.view, author: item.author ?? '', book: item.book ?? null });
+  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin, pdf: item.pdf, author: item.author, book: item.book }).then(() => syncShortcuts()).catch(() => {});
 }
 
 const ERRORS = {
@@ -416,11 +477,12 @@ const ERRORS = {
   'too-big': ['That page is too big for Lector to read.', false],
   'no-text': ["Lector couldn't find any text on that page.", false],
   // documents
-  scanned: ["This PDF is pictures of pages, not text. Lector can't read scans yet.", false],
+  scanned: ["This PDF is pictures of pages, not text. Reading scanned pages is part of the Android app.", false],
   drm: ["This book is protected by its publisher, so Lector can't read it. Nothing has changed: it still opens in the app you bought it from.", false],
-  unsupported: ['Lector can read PDF, EPUB, Word (.docx) and text files.', false],
+  unsupported: ['Lector can read PDF, books (EPUB, Kindle, FB2, CBZ), Word (.docx) and text files.', false],
   'doc-too-big': ['That file is too big for Lector to read. The limit is 60 MB.', false],
   'doc-empty': ["Lector couldn't find any text in that file.", false],
+  'no-words': ["Lector couldn't find any words in those pages.", false],
   unreadable: ["Lector couldn't open that file. It may be damaged.", false],
   password: ["This PDF is password-protected, so Lector can't open it.", false],
   // Play Books
@@ -490,14 +552,17 @@ function noticeFor(n) {
   const scans = n.scanPages ?? [];
   if (scans.length) {
     const shown = scans.length > 8 ? `${scans.slice(0, 8).join(', ')} and ${scans.length - 8} more` : scans.join(', ');
-    parts.push(`${scans.length === 1 ? 'Page' : 'Pages'} ${shown} ${scans.length === 1 ? 'is a scanned picture' : 'are scanned pictures'} and can't be read yet.`);
+    parts.push(`${scans.length === 1 ? 'Page' : 'Pages'} ${shown} ${scans.length === 1 ? 'is a scanned picture' : 'are scanned pictures'}${native ? ' and not read aloud yet.' : ' and can\u2019t be read here.'}`);
   }
+  const ocr = n.ocrPages ?? [];
+  if (ocr.length) parts.push(`${ocr.length === 1 ? 'One page was' : `${ocr.length} pages were`} read from a picture, so a few words may be off.`);
   if (n.truncated) parts.push('This document is very long, so only the first part is here.');
   return parts.join(' ');
 }
 
 /** Reads a file's bytes with the document reader (or the cache), then starts reading it. */
-async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', token = ++openToken }) {
+async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', token = ++openToken, legacy = false }) {
+  if (!legacy && looksLikeBook(bytes, name, mime)) return openBookBytes({ bytes, name, mime, cover, origin, token });
   retryFn = null;
   controller.stop();
   keepAlive = false;
@@ -535,16 +600,20 @@ async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', t
     if (token !== openToken) return;
     await presentParsed(d, { bytes, key, cover, origin, token });
   } catch (e) {
-    if (e instanceof DocumentError) showError(DOC_ERROR_KEY[e.code] ?? e.code, e.detail, token);
+    if (isDocError(e) && e.code === 'scanned' && native && (/\.pdf$/i.test(name || '') || /pdf/i.test(mime || ''))) return offerScannedPdf({ bytes, name, token });
+    if (isDocError(e)) showError(DOC_ERROR_KEY[e.code] ?? e.code, e.detail, token);
     else showError('unreadable', null, token);
   }
 }
 
+/** Both copies of DocumentError (the app's and the book loader's own build) look the same from outside. */
+const isDocError = (e) => e instanceof DocumentError || e?.name === 'DocumentError';
+
 /** A parsed document in hand: keep a PDF's bytes for Pages view, then start reading. */
 async function presentParsed(d, { bytes, key, cover = '', origin = '', token }) {
   const label = d.pages ? `${typeLabel(d.kind)} · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}` : typeLabel(d.kind);
-  const n = { setAside: d.setAside, scanPages: d.scanPages, truncated: d.truncated };
-  const hasNotes = (d.setAside && Object.values(d.setAside).some((x) => x > 0)) || d.scanPages?.length || d.truncated;
+  const n = { setAside: d.setAside, scanPages: d.scanPages, truncated: d.truncated, ...(d.ocrPages?.length ? { ocrPages: d.ocrPages } : {}) };
+  const hasNotes = (d.setAside && Object.values(d.setAside).some((x) => x > 0)) || d.scanPages?.length || d.ocrPages?.length || d.truncated;
   let pdf = null;
   if (d.kind === 'pdf' && key) {
     pdf = { key, pageSizes: d.pageSizes ?? null, outline: d.outline ?? null };
@@ -556,7 +625,22 @@ async function presentParsed(d, { bytes, key, cover = '', origin = '', token }) 
     if (token !== openToken) return;
   }
   await startReading({ kind: 'document', title: d.title, source: label, blocks: d.blocks, notes: hasNotes ? n : null, cover, origin, pdf, token });
+  // A PDF's first page becomes its cover, made in the background once it is open.
+  if (pdf && !cover && token === openToken && currentId) makePdfCover(bytes, currentId);
 }
+
+async function makePdfCover(bytes, id) {
+  try {
+    const { loadPdf } = await importPdfPages();
+    const c = await pdfCoverDataUrl(bytes, loadPdf);
+    if (!c) return;
+    await history.patch(id, { cover: c });
+    if (currentId === id && currentItem) currentItem.cover = c;
+    refreshLibrary();
+  } catch { /* no cover is not an error */ }
+}
+/** The Pages view's renderer chunk (its own file in the build, so it is named by a variable). */
+const importPdfPages = () => { const url = './pdf-pages.js'; return import(/* @vite-ignore */ url); };
 
 async function openPickedFile(file) {
   const token = ++openToken;
@@ -597,6 +681,582 @@ async function takeFile() {
   } catch {
     /* no file was shared */
   }
+}
+
+// ---- books: EPUB, Kindle (DRM-free), FB2, comics -------------------------------------------------
+// lib/book.js (foliate-js) is its own file in the build, loaded the first time a book is opened.
+let bookLibP = null;
+const loadBookLib = () => (bookLibP ??= (() => { const url = './book.js'; return import(/* @vite-ignore */ url); })().catch((e) => { bookLibP = null; throw e; }));
+
+const BOOK_MIME = /epub|mobipocket|vnd\.amazon\.(ebook|mobi8)|fictionbook|comicbook|x-cbz/i;
+const BOOK_LABEL = { epub: 'EPUB', mobi: 'Kindle book', fb2: 'FB2 book', cbz: 'Comic' };
+/** A book Lector's foliate reader handles, by name or type. Word, PDF and text go the older way. */
+function looksLikeBook(bytes, name = '', mime = '') {
+  const ext = /\.(fb2\.zip|[a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? '';
+  if (BOOK_EXTENSIONS.includes(ext) || ext === 'fb2.zip') return true;
+  if (BOOK_MIME.test(mime || '')) return true;
+  return false;
+}
+const titleFromName = (name) => String(name || 'Book').replace(/\.(fb2\.zip|[a-z0-9]{2,5})$/i, '').replace(/[_]+/g, ' ').trim() || 'Book';
+
+/** Opens a book's bytes, reads it for the voice and makes its cover. Nothing is shown yet. */
+async function prepareBook(bytes, name, mime, onProgress) {
+  const lib = await loadBookLib();
+  const opened = await lib.openBook(bytes, { name, mime });
+  try {
+    const { blocks, sectionOf, truncated } = await lib.bookBlocks(opened, { onProgress });
+    const cover = await blobToCoverDataUrl(opened.cover);
+    const key = await docCache.keyFor(bytes);
+    return { opened, blocks, sectionOf, truncated, cover, key, bytes, kind: opened.kind, title: opened.title || titleFromName(name), author: opened.author || '', hasText: opened.hasText };
+  } catch (e) {
+    opened.destroy?.();
+    throw e;
+  }
+}
+
+/** The library item for a prepared book (not opened). Returns the item's id. */
+async function saveBook(p, { origin = '' } = {}) {
+  const doc = buildDocument(p.blocks, { title: p.title });
+  const notes = p.truncated ? { truncated: true } : null;
+  const book = { key: p.key, format: p.kind, sectionOf: p.sectionOf };
+  try { await fileStore.put(p.key, p.bytes); } catch { /* without the file, Pages explains that it needs opening again */ }
+  return history.save({ kind: 'document', title: p.title, source: BOOK_LABEL[p.kind] ?? 'Book', blocks: p.blocks, notes, sentences: doc.sentences.length, cover: p.cover, origin, author: p.author, book });
+}
+
+async function openBookBytes({ bytes, name, mime, cover = '', origin = '', token = ++openToken }) {
+  retryFn = null;
+  controller.stop();
+  keepAlive = false;
+  surface.clear();
+  reader.setHeader('Opening', name);
+  reader.setStatus({ kind: 'loading', title: 'Opening the book…' });
+  reader.setNotice('');
+  showView('reader');
+  let last = 0;
+  try {
+    let p = await prepareBook(bytes, name, mime, (done, total) => {
+      const now = Date.now();
+      if (token !== openToken || (done < total && now - last < 400)) return;
+      last = now;
+      reader.setLoadingTitle(`Reading chapter ${Math.min(done + 1, total)} of ${total}…`);
+    });
+    if (token !== openToken) { p.opened.destroy?.(); return; }
+    if (!p.blocks.length) {
+      // A comic: pictures, no text. On the phone Lector can read the words in the pictures.
+      if (!native) { p.opened.destroy?.(); return showError('no-words', null, token); }
+      const r = await readComicWords(p, token);
+      if (token !== openToken) { p.opened.destroy?.(); return; }
+      if (!r) { p.opened.destroy?.(); return showHome(); }
+      if (!r.blocks.length) { p.opened.destroy?.(); return showError('no-words', null, token); }
+      p = { ...p, blocks: r.blocks, sectionOf: [], truncated: r.truncated, ocr: true };
+    }
+    const label = BOOK_LABEL[p.kind] ?? 'Book';
+    const notes = p.truncated ? { truncated: true } : p.ocr ? { ocrPages: [1] } : null;
+    try { await fileStore.put(p.key, bytes); } catch { /* Pages needs the file */ }
+    await startReading({ kind: 'document', title: p.title, source: label, blocks: p.blocks, notes, cover: cover || p.cover, origin, author: p.author, book: { key: p.key, format: p.kind, sectionOf: p.sectionOf }, opened: p.opened, token });
+  } catch (e) {
+    // A book that foliate cannot make sense of may still open as a plain EPUB document.
+    if (isDocError(e) && (e.code === 'unreadable' || e.code === 'unsupported') && /epub/i.test(`${name} ${mime}`)) return openDocumentBytes({ bytes, name, mime, cover, origin, token, legacy: true });
+    if (isDocError(e)) showError(DOC_ERROR_KEY[e.code] ?? e.code, e.detail, token);
+    else showError('unreadable', null, token);
+  }
+}
+
+/** The Pages view of a book: needs the file (kept on the phone) and the map from sentences to chapters. */
+async function openBookPages() {
+  const doc = controller.doc;
+  const meta = currentItem?.book;
+  if (!doc || !meta?.key || !meta.sectionOf?.length) return false;
+  if (reader.book.isOpen && pagesFor === currentId) return true;
+  const id = currentId;
+  const token = openToken;
+  try {
+    if (!bookOpened) {
+      const bytes = await fileStore.get(meta.key).catch(() => null);
+      if (!bytes) return false;
+      const lib = await loadBookLib();
+      bookOpened = await lib.openBook(bytes, { name: `book.${meta.format === 'mobi' ? 'mobi' : meta.format}` });
+    }
+    const p = shownPrefs();
+    await reader.book.open({ opened: bookOpened, doc, sectionOf: meta.sectionOf, prefs: p, night: p.background === 'night', lamp: getComputedStyle(reader.el).getPropertyValue('--lamp').trim() || undefined });
+  } catch {
+    reader.book.close();
+    return false;
+  }
+  if (token !== openToken || id !== currentId) {
+    reader.book.close();
+    return false;
+  }
+  pagesFor = id;
+  return true;
+}
+
+/** Gives back the page images and the book file the Pages views hold. */
+function closePages() {
+  reader.pages.close();
+  reader.book.close();
+  try { bookOpened?.destroy?.(); } catch { /* already gone */ }
+  bookOpened = null;
+  pagesFor = null;
+}
+
+/** A comic has no text. Asks, then reads the words in its pictures on the phone. Resolves {blocks, truncated} or null. */
+async function readComicWords(p, token) {
+  const pages = p.opened.sections.length;
+  const go = await new Promise((resolve) => {
+    let chosen = false;
+    openActionList({
+      title: 'Read the words in this comic',
+      intro: `${p.title} is ${pages} ${pages === 1 ? 'picture' : 'pictures'}, so there is no text to read. Lector can find the words in the pictures on this phone and read them aloud. Nothing is sent anywhere. It can take a few minutes.`,
+      items: [
+        { label: `Read ${pages} ${pages === 1 ? 'page' : 'pages'}`, icon: 'camera', onSelect: () => { chosen = true; resolve(true); } },
+        { label: 'Not now', onSelect: () => { chosen = true; resolve(false); } },
+      ],
+    });
+    // Closing the sheet any other way means no.
+    const watch = setInterval(() => { if (!hasSheet() && !chosen) { clearInterval(watch); resolve(false); } else if (chosen) clearInterval(watch); }, 300);
+  });
+  if (!go || token !== openToken) return null;
+  const { recognize } = await import('./lib/ocr-native.js');
+  const signal = { aborted: false };
+  const prog = openProgressSheet({ title: 'Reading the comic', intro: 'Keep Lector open while this runs.', label: 'Getting the first page…', onCancel: () => { signal.aborted = true; } });
+  try {
+    const r = await ocrBookPages({
+      sections: p.opened.sections,
+      recognize,
+      toBase64: imageToBase64,
+      signal,
+      onProgress: (done, total) => prog.set(total ? done / total : null, done < total ? `Page ${done + 1} of ${total}` : 'Finishing up…'),
+    });
+    if (r.cancelled) { prog.close(); toast('Cancelled.'); return null; }
+    prog.close();
+    if (r.failed.length && r.blocks.length) toast(`${r.failed.length} ${r.failed.length === 1 ? 'page' : 'pages'} could not be read.`);
+    return r;
+  } catch {
+    prog.fail("Couldn't read those pages. Try again.");
+    return null;
+  }
+}
+
+/** A page picture (a blob address from the book reader) as base64 JPEG for the Ocr plugin, at most about 2400 px on a side. */
+async function imageToBase64(src) {
+  const blob = await (await fetch(src)).blob();
+  const bmp = await createImageBitmap(blob);
+  const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bmp.width * k));
+  c.height = Math.max(1, Math.round(bmp.height * k));
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close?.();
+  const url = c.toDataURL('image/jpeg', 0.9);
+  c.width = c.height = 1;
+  return url.slice(url.indexOf(',') + 1);
+}
+
+// ---- scanned pages (PDF) and "Scan a page" -----------------------------------------------------------
+/** The "Read scanned pages" button in the note above the text, for a PDF with picture pages. */
+function scanAction(n, pdf) {
+  if (!native || !pdf?.key || !n?.scanPages?.length) return null;
+  return { label: 'Read scanned pages', onClick: () => promptScannedPages() };
+}
+
+function promptScannedPages() {
+  const n = currentItem?.notes?.scanPages?.length ?? 0;
+  if (!n) return;
+  openActionList({
+    title: 'Read scanned pages',
+    intro: `${n} ${n === 1 ? 'page is' : 'pages are'} pictures of text. Lector can find the words on this phone and add them to what it reads. Nothing is sent anywhere. Each page takes a few seconds.`,
+    items: [
+      { icon: 'camera', label: `Read ${n} ${n === 1 ? 'page' : 'pages'}`, onSelect: () => readScannedInOpenPdf() },
+      { label: 'Not now', onSelect: () => {} },
+    ],
+  });
+}
+
+async function readScannedInOpenPdf() {
+  const meta = currentItem?.pdf;
+  const doc = controller.doc;
+  const id = currentId;
+  if (!meta?.key || !doc || !id) return;
+  const bytes = await fileStore.get(meta.key).catch(() => null);
+  if (!bytes) return toast('Open the file again first, then try this.');
+  const r = await runScanOcr({ bytes, doc: { blocks: doc.blocks, scanPages: currentItem.notes.scanPages ?? [], ocrPages: currentItem.notes.ocrPages ?? [] } });
+  if (!r || id !== currentId) return;
+  const merged = r.doc;
+  if (!merged.ocrPages.length || merged.ocrPages.length === (currentItem.notes.ocrPages ?? []).length) return toast("Lector couldn't find words on those pages.");
+  const notes = { ...(currentItem.notes ?? {}), scanPages: merged.scanPages, ocrPages: merged.ocrPages };
+  if (!notes.scanPages.length) delete notes.scanPages;
+  const next = buildDocument(merged.blocks, { title: currentItem.title, source: currentItem.source });
+  // Carry on from the same words: the sentence that was current is found again in the longer text.
+  const was = doc.sentences[controller.index]?.text;
+  const at = Math.max(0, next.sentences.findIndex((x) => x.text === was));
+  await history.patch(id, { blocks: merged.blocks, notes, sentences: next.sentences.length, position: at });
+  const wasPages = reader.mode === 'pages';
+  await startReading({ id, kind: currentItem.kind, url: currentItem.url, title: currentItem.title, source: currentItem.source, blocks: merged.blocks, notes, position: at, autoplay: false, cover: currentItem.cover, pdf: currentItem.pdf, view: wasPages ? 'pages' : 'text', author: currentItem.author ?? '' });
+  sound.play('saved');
+  toast(r.failed.length ? `Read ${merged.ocrPages.length} pages. ${r.failed.length} could not be read.` : 'Scanned pages are ready to read.');
+}
+
+/** Runs the recognizer over a PDF's picture pages with a progress sheet. Resolves {doc, failed} or null (cancelled or failed). */
+async function runScanOcr({ bytes, doc }) {
+  const signal = { aborted: false };
+  const prog = openProgressSheet({ title: 'Reading scanned pages', intro: 'Keep Lector open while this runs. The words are found on this phone.', label: 'Getting the first page…', onCancel: () => { signal.aborted = true; } });
+  try {
+    const [{ readScannedPages }, { loadPdf }] = await Promise.all([import('./lib/ocr-native.js'), importPdfPages()]);
+    const r = await readScannedPages({ bytes, doc, loadPdf, signal, onProgress: (done, total, page) => prog.set(total ? done / total : null, done < total ? `Page ${page || done + 1}, ${done + 1} of ${total}` : 'Finishing up…') });
+    if (r.cancelled) { prog.close(); toast('Cancelled.'); return null; }
+    prog.close();
+    return r;
+  } catch {
+    prog.fail("Couldn't read those pages. Try again.");
+    return null;
+  }
+}
+
+/** A PDF that is only pictures: offer to read it, instead of an error. */
+async function offerScannedPdf({ bytes, name, token }) {
+  const go = await new Promise((resolve) => {
+    let chosen = false;
+    openActionList({
+      title: 'This PDF is pictures',
+      intro: 'There is no text in it, only photographs or scans of pages. Lector can find the words on this phone and read them aloud. Nothing is sent anywhere. It takes a few seconds a page.',
+      items: [
+        { icon: 'camera', label: 'Read the scanned pages', onSelect: () => { chosen = true; resolve(true); } },
+        { label: 'Not now', onSelect: () => { chosen = true; resolve(false); } },
+      ],
+    });
+    const watch = setInterval(() => { if (!hasSheet() && !chosen) { clearInterval(watch); resolve(false); } else if (chosen) clearInterval(watch); }, 300);
+  });
+  if (token !== openToken) return;
+  if (!go) return showHome();
+  let sizes = [];
+  let pages = 0;
+  try {
+    const { loadPdf } = await importPdfPages();
+    const pdf = await loadPdf(bytes);
+    pages = pdf.numPages;
+    for (let n = 1; n <= pages; n++) sizes.push(await pdf.size(n));
+    await pdf.destroy();
+  } catch {
+    return showError('unreadable', null, token);
+  }
+  const all = Array.from({ length: pages }, (_, i) => i + 1);
+  const r = await runScanOcr({ bytes, doc: { blocks: [], scanPages: all } });
+  if (token !== openToken) return;
+  if (!r) return showHome();
+  if (!r.doc.blocks.length) return showError('no-words', null, token);
+  const key = await docCache.keyFor(bytes).catch(() => null);
+  await presentParsed({ kind: 'pdf', title: titleFromName(name), blocks: r.doc.blocks, pages, pageSizes: sizes, outline: null, scanPages: r.doc.scanPages, ocrPages: r.doc.ocrPages, truncated: r.doc.truncated }, { bytes, key, token });
+  sound.play('saved');
+}
+
+/** "Scan a page": photograph pages one after another, then read them. */
+async function scanPages() {
+  if (!native) return;
+  const { scanAPage } = await import('./lib/ocr-native.js');
+  const scans = [];
+  const again = async () => {
+    let one;
+    try {
+      one = await scanAPage();
+    } catch {
+      toast("Couldn't use the camera. Check that Lector may use it, in Android settings.");
+      return;
+    }
+    if (!one) { if (scans.length) return choose(); return; } // cancelled
+    if (!one.blocks.length) {
+      toast("Lector couldn't find any words in that photo. Try again with more light, flat and square.");
+      return scans.length ? choose() : again();
+    }
+    scans.push(one);
+    choose();
+  };
+  const choose = () => openActionList({
+    title: `${scans.length} ${scans.length === 1 ? 'page' : 'pages'} scanned`,
+    intro: 'Scan the next page, or start reading what you have.',
+    items: [
+      { icon: 'play', label: 'Read aloud', onSelect: () => finishScans(scans) },
+      { icon: 'camera', label: 'Scan another page', onSelect: () => again() },
+      { label: 'Throw these away', danger: true, onSelect: () => { scans.length = 0; } },
+    ],
+  });
+  again();
+}
+
+async function finishScans(scans) {
+  const fin = joinScans(scans);
+  if (!fin.blocks.length) return toast("Lector couldn't find any words.");
+  const day = new Date().toLocaleDateString('en-CA', { month: 'short', day: 'numeric' });
+  await startReading({ kind: 'text', title: `Scanned ${scans.length === 1 ? 'page' : 'pages'}, ${day}`, source: '', blocks: fin.blocks });
+}
+
+// ---- shelves and reading state ------------------------------------------------------------------
+async function refreshShelves() {
+  try {
+    const [collections, records] = await Promise.all([shelves.collections(), shelves.list()]);
+    library.setShelves({ collections, records });
+  } catch { /* the library still shows without shelves */ }
+}
+
+/** Opening something for the first time moves it from Unread to Reading. Finished and Reading stay as they are. */
+async function markReading(id, meta) {
+  try {
+    const r = await shelves.get(id);
+    if (r.state !== 'unread') return;
+    await shelves.setState(id, 'reading', meta);
+    refreshShelves();
+  } catch { /* a state that cannot be saved is not worth a message */ }
+}
+
+const metaOf = (id) => {
+  const it = libraryItems.find((i) => i.id === id) ?? (id === currentId ? currentItem : null);
+  return { title: it?.title ?? '', author: it?.author ?? '' };
+};
+
+async function openShelves(ids) {
+  if (!ids?.length) return;
+  const collections = await shelves.collections().catch(() => []);
+  const recs = new Map();
+  for (const id of ids) recs.set(id, await shelves.get(id).catch(() => ({ collections: [], state: 'unread' })));
+  const states = new Set([...recs.values()].map((r) => r.state));
+  openShelfPicker({
+    count: ids.length,
+    collections,
+    membership: (cid) => {
+      const n = ids.filter((id) => recs.get(id).collections.includes(cid)).length;
+      return n === ids.length ? 'all' : n ? 'some' : 'none';
+    },
+    state: states.size === 1 ? [...states][0] : null,
+    onToggle: async (cid, on) => {
+      for (const id of ids) recs.set(id, await (on ? shelves.addToCollection : shelves.removeFromCollection)(id, cid, metaOf(id)));
+      refreshShelves();
+    },
+    onState: async (st) => {
+      for (const id of ids) recs.set(id, await shelves.setState(id, st, metaOf(id)));
+      refreshShelves();
+    },
+    onNew: () => newShelf(() => openShelves(ids)),
+  });
+  library.clearSelection();
+}
+
+function newShelf(after) {
+  openShelfEditor({
+    title: 'New shelf',
+    confirm: 'Make shelf',
+    onSave: async (name, color) => {
+      try {
+        await shelves.createCollection({ name, color });
+        await refreshShelves();
+        after?.();
+      } catch (e) {
+        toast(e?.message || "Couldn't make that shelf.");
+      }
+    },
+  });
+}
+
+async function manageShelf(id) {
+  const c = (await shelves.collections().catch(() => [])).find((x) => x.id === id);
+  if (!c) return;
+  openShelfEditor({
+    title: 'Edit shelf',
+    name: c.name,
+    color: c.color,
+    onSave: async (name, color) => { await shelves.updateCollection(id, { name, color }).catch(() => {}); refreshShelves(); },
+    onDelete: async () => { await shelves.deleteCollection(id).catch(() => {}); refreshShelves(); toast('Shelf deleted. The books are still in your library.'); },
+  });
+}
+
+// ---- free books ------------------------------------------------------------------------------------
+function openFindBooks() {
+  openCatalogueSheet({
+    catalogue,
+    onAdd: (entry) => addCatalogueBook(entry),
+    onOpen: (id) => { while (closeTop()); openRecent(id); },
+  });
+}
+
+/** Downloads a catalogue book, checks it opens, and files it in the library. Resolves {id, already?}. */
+async function addCatalogueBook(entry) {
+  const f = await catalogue.download(entry);
+  const p = await prepareBook(f.bytes, f.name, f.mime);
+  try {
+    const have = libraryItems.find((i) => i.book?.key === p.key);
+    if (have) return { id: have.id, already: true };
+    if (!p.blocks.length) throw Object.assign(new Error('no text'), { code: 'bad-feed' });
+    const id = await saveBook(p, { origin: 'catalogue' });
+    await refreshLibrary();
+    sound.play('saved');
+    return { id };
+  } finally {
+    p.opened.destroy?.();
+  }
+}
+
+// ---- voices ---------------------------------------------------------------------------------------
+function openVoices() {
+  if (controller.kind !== 'native') return;
+  openVoicesSheet({
+    controller,
+    getVoiceId: () => controller.voiceId,
+    onSelect: (id) => {
+      const uri = fromVoiceId(id);
+      currentVoice = uri;
+      prefs = updatePrefs({ voiceURI: uri });
+      controller.setVoice(uri);
+      settings.refreshVoice();
+    },
+    onSample: (id) => controller.sample(SAMPLE_TEXT, id),
+    onChanged: () => settings.refreshVoice(),
+    say: () => {},
+  });
+}
+
+async function voiceLabel() {
+  if (controller.kind !== 'native') return '';
+  const id = controller.voiceId;
+  if (!id || id === 'system:default') return 'Phone default';
+  try {
+    const v = (await controller.voices()).find((x) => x.id === id);
+    return v?.name || (isNeuralVoice(id) ? 'Natural voice' : 'Phone voice');
+  } catch {
+    return '';
+  }
+}
+
+// ---- sharing a passage, and the audiobook --------------------------------------------------------------
+/** Runs a long export behind a progress sheet with Cancel. Resolves the job's result, or null if it was cancelled or failed. */
+async function runExport({ title, intro, label }, job) {
+  let cancelled = false;
+  const prog = openProgressSheet({ title, intro, label, onCancel: () => { cancelled = true; quiet(() => exporter.cancel()); } });
+  try {
+    const r = await job(prog);
+    if (cancelled) { prog.close(); toast('Cancelled.'); return null; }
+    prog.close();
+    return r;
+  } catch (e) {
+    if (cancelled || e?.code === 'cancelled') { prog.close(); toast('Cancelled.'); return null; }
+    sound.play('error');
+    prog.fail(exportErrorCopy(e));
+    return null;
+  }
+}
+
+const spokenOf = (sentences) => sentences.map((s) => ({ text: applyPronunciations(s.text, activeRules).text }));
+const exportVoice = () => controller.voiceId ?? toVoiceId(currentVoice || prefs.voiceURI);
+const pageLabel = (i) => (pageMap.pageOfSentence[i] ? String(pageMap.pageOfSentence[i]) : '');
+
+function openShare(start, end = start) {
+  const doc = controller.doc;
+  if (!doc) return;
+  openShareSheet({
+    sentences: doc.sentences,
+    start,
+    end,
+    title: currentItem?.title ?? '',
+    author: currentItem?.author ?? '',
+    source: currentItem?.kind === 'url' ? currentItem.source ?? '' : '',
+    pageOf: pageLabel,
+    exportsOn: exporter.supported,
+    rate: controller.speed,
+    onMake: (kind, o) => makeShare(kind, o),
+  });
+}
+
+async function makeShare(kind, { start, end, template, aspect }) {
+  const doc = controller.doc;
+  if (!doc) return;
+  const chosen = doc.sentences.slice(start, end + 1);
+  const meta = { title: currentItem?.title ?? '', author: currentItem?.author ?? '', source: currentItem?.kind === 'url' ? currentItem.source ?? '' : '', page: pageLabel(start) };
+  const quote = chosen.map((x) => x.text).join(' ');
+  if (kind === 'text') {
+    const text = textWithSource(quote, meta);
+    try {
+      if (exporter.supported) await exporter.share({ text, title: meta.title });
+      else if (navigator.share) await navigator.share({ text, title: meta.title });
+      else await copyText(text);
+      sound.play('saved');
+    } catch (e) {
+      if (e?.name !== 'AbortError') toast("Couldn't share that.");
+    }
+    return;
+  }
+  if (!exporter.supported) return toast('Cards, audio and video are made on the phone. They work in the Android app.');
+  if (kind === 'card') {
+    const r = await runExport({ title: 'Making the card', intro: '', label: 'Drawing…' }, async () => {
+      const spec = { template, aspect, quote, ...meta };
+      const c = await exporter.card(spec);
+      return c;
+    });
+    if (!r) return;
+    sound.play('saved');
+    await exporter.share({ paths: [r.path], title: meta.title }).catch(() => {});
+    return;
+  }
+  const keep = sentencesWithinLimit(chosen, { rate: controller.speed });
+  const used = chosen.slice(0, Math.max(1, keep));
+  if (used.length < chosen.length) toast(`Trimmed to ${used.length} ${used.length === 1 ? 'sentence' : 'sentences'}, about 90 seconds.`);
+  const r = await runExport(
+    { title: kind === 'audio' ? 'Making the audio clip' : 'Making the video', intro: 'Keep Lector open while this runs.', label: 'Reading the passage aloud…' },
+    async (prog) => {
+      const a = await exporter.audio({
+        sentences: spokenOf(used),
+        voiceId: exportVoice(),
+        rate: controller.speed,
+        title: meta.title || 'Lector clip',
+        onProgress: (f) => prog.set(kind === 'video' ? f * 0.4 : f, kind === 'video' ? 'Reading the passage aloud…' : 'Reading aloud…'),
+      });
+      if (kind === 'audio') return { path: a.path, mime: 'audio/mp4' };
+      const built = buildSpec({ sentences: used, timings: a.timings, template, aspect, ...meta });
+      if (!built.ok) throw Object.assign(new Error(built.errors[0]), { code: 'bad-spec' });
+      prog.set(0.4, 'Drawing the video…');
+      const v = await exporter.video({ spec: built.spec, audioPath: a.path, timings: a.timings, onProgress: (f) => prog.set(0.4 + f * 0.6, 'Drawing the video…') });
+      return { path: v.path, mime: 'video/mp4' };
+    },
+  );
+  if (!r) return;
+  sound.play('saved');
+  await exporter.share({ paths: [r.path], mime: r.mime, title: meta.title }).catch(() => {});
+}
+
+/** The whole open document as one audio file, with a chapter for each heading. */
+function exportAudiobook() {
+  const doc = controller.doc;
+  if (!doc || !exporter.supported) return;
+  const ms = estimateSpeechMs(doc.sentences.map((x) => x.text).join(' '), controller.speed);
+  openActionList({
+    title: 'Export as audiobook',
+    intro: `${currentItem?.title ?? 'This text'} will be read aloud into one audio file, about ${durationLabel(ms)} long. It uses the voice and speed you have now. Keep Lector open while it runs. This can take a while.`,
+    items: [
+      { icon: 'voice', label: 'Make the audiobook', onSelect: () => runAudiobook(doc) },
+      { label: 'Not now', onSelect: () => {} },
+    ],
+  });
+}
+
+async function runAudiobook(doc) {
+  const queue = buildQueue(doc, activeRules).sentences;
+  const chapters = (doc.headings ?? []).map((x) => ({ sentence: x.sentenceIndex, title: x.text }));
+  const title = currentItem?.title || 'Lector audiobook';
+  const r = await runExport(
+    { title: 'Making the audiobook', intro: 'Keep Lector open while this runs. You can cancel any time.', label: 'Starting…' },
+    (prog) => exporter.audio({
+      sentences: queue,
+      voiceId: exportVoice(),
+      rate: controller.speed,
+      title,
+      chapters,
+      onProgress: (f) => prog.set(f, `${Math.round(f * 100)}% read aloud`),
+    }),
+  );
+  if (!r) return;
+  sound.play('saved');
+  toast('The audiobook is ready.');
+  await exporter.share({ paths: [r.path], mime: 'audio/mp4', title }).catch(() => {});
 }
 
 // ---- Google Play Books --------------------------------------------------------------------------
@@ -681,6 +1341,8 @@ function headingFor(i) {
 /** "p. 12 · Heading" for the scrubber and the line above the transport bar. */
 function whereIs(i) {
   const head = headingFor(i);
+  const n = controller.doc?.sentences.length ?? 0;
+  if (currentItem?.book && !pageMap.known) return [n > 1 ? `${Math.round((i / (n - 1)) * 100)}%` : '', head].filter(Boolean).join(' \u00b7 ');
   const page = pageMap.pageOfSentence[i];
   return [page ? `p. ${page}` : '', head].filter(Boolean).join(' \u00b7 ');
 }
@@ -708,9 +1370,10 @@ controller.on('position', (d) => {
   paintPosition(d);
   surface.setSentence(d.sentence);
   if (reader.mode === 'pages') reader.pages.setSentence(d.sentence, d.index);
+  else if (reader.mode === 'book') reader.book.setSentence(d.sentence, d.index);
   if (currentId) savePositionSoon();
   if (sleep?.section !== undefined && d.index >= sleep.section) {
-    controller.pause();
+    pauseSoftly();
     clearSleep();
     sound.play('sleep');
     toast('Paused at the end of the section.');
@@ -723,6 +1386,8 @@ controller.on('word', (w) => surface.setWord(w, prefs.wordHighlight));
 // The voice is silent between two sentences, so cues are played there, at a reduced level (lib/sound.js).
 let headStarts = new Set(); // sentence indexes where a heading starts
 const isActive = () => controller.state === STATES.PLAYING || controller.state === STATES.PREPARING;
+/** The sleep timer: the voice fades out over a few seconds where the reader can do that. */
+const pauseSoftly = () => (typeof controller.fadeOutAndPause === 'function' ? controller.fadeOutAndPause(4000) : controller.pause());
 /** After the transport button: it now says what the press did. */
 function playPauseSound() {
   try { sound.play(isActive() ? 'play' : 'pause'); } catch { /* sound never breaks the app */ }
@@ -743,7 +1408,8 @@ controller.on('state', (s) => {
   const on = s === STATES.PLAYING || s === STATES.PREPARING;
   sound.setSpeaking(s === STATES.PLAYING);
   sound.hold('reading', on);
-  quiet(() => (on ? KeepAwake.keepAwake() : KeepAwake.allowSleep()));
+  // The native reader is a foreground service that keeps the phone reading with the screen off.
+  if (controller.kind !== 'native') quiet(() => (on ? KeepAwake.keepAwake() : KeepAwake.allowSleep()));
   if (!on) flushPosition();
   if (s === STATES.IDLE && view !== 'reader') keepAlive = false;
   paintMini();
@@ -754,12 +1420,24 @@ controller.on('finished', () => {
   flushPosition();
   clearSleep();
   sound.play('finish');
+  if (currentId) shelves.setState(currentId, 'finished', { title: currentItem?.title, author: currentItem?.author }).then(refreshShelves).catch(() => {});
   reader.announce('Finished reading.');
   paintMini();
 });
 controller.on('needs-gesture', () => toast('Tap play to start.'));
+controller.on('sample-error', () => toast("Couldn't play a sample. Check that the voice is downloaded."));
 controller.on('error', ({ code }) => {
   sound.play('error');
+  if (code === 'not-installed') {
+    // The voice's files are gone (removed, or the phone was cleaned). The phone's own voice takes over.
+    currentVoice = '';
+    prefs = updatePrefs({ voiceURI: '' });
+    controller.setVoice('');
+    settings.refreshVoice();
+    return toast("That voice isn't on this phone any more. Lector switched to the phone's voice.");
+  }
+  if (code === 'synthesis-failed') return toast("The voice couldn't read that sentence. Try another voice.");
+  if (code === 'focus') return toast('Another app is playing sound. Tap play to carry on.');
   toast(code === 'voice-unavailable' ? 'No voice is available. Install one in Android Settings, then come back.' : "Couldn't read aloud just now. Try again.");
 });
 
@@ -773,6 +1451,9 @@ function goTo(i) {
   if (reader.mode === 'pages') {
     reader.pages.setSentence(doc.sentences[at], at, { autoscroll: false });
     reader.pages.returnToCurrent();
+  } else if (reader.mode === 'book') {
+    reader.book.setSentence(doc.sentences[at], at, { autoscroll: false });
+    reader.book.returnToCurrent();
   } else surface.returnToCurrent();
 }
 
@@ -806,6 +1487,8 @@ function sectionTip() {
 // ---- Text and Pages views of a PDF --------------------------------------------------------------
 const isPdfItem = () => currentItem?.kind === 'document' && Boolean(currentItem?.pdf) && /^PDF\b/i.test(currentItem.source || '');
 const hasRects = (doc) => doc.blocks.some((b) => b.rects?.length);
+/** A book whose own pages can be shown (it has the file and the sentence to chapter map). */
+const isBookItem = () => Boolean(currentItem?.book?.sectionOf?.length);
 
 /** Loads the PDF's bytes into the page view. False when this item can't show its pages. */
 async function openPages() {
@@ -841,6 +1524,14 @@ async function setReadMode(mode, { persist = true } = {}) {
     reader.setAway(false);
     reader.pages.setSentence(doc.sentences[controller.index], controller.index, { autoscroll: false });
     reader.setMode('pages');
+  } else if (mode === 'book') {
+    if (!(await openBookPages())) return false;
+    reader.book.resetAway();
+    reader.setAway(false);
+    reader.setMode('book');
+    // Foliate shows nothing until it is sent somewhere: go to the page the voice is on.
+    reader.book.setSentence(doc.sentences[controller.index], controller.index, { autoscroll: false });
+    await reader.book.returnToCurrent();
   } else {
     reader.setMode('text');
     reader.setAway(false);
@@ -953,6 +1644,7 @@ function openSentenceActions(i) {
       { icon: 'highlight', label: 'Highlight', onSelect: () => save('') },
       { icon: 'note', label: 'Add note', onSelect: () => openNoteEditor({ text: s.text, onSave: (n) => save(n) }) },
       { icon: 'copy', label: 'Copy', onSelect: () => copyText(s.text) },
+      { icon: 'share', label: 'Share as card, audio or video', onSelect: () => openShare(i) },
       { icon: 'play', label: 'Read from here', onSelect: () => { controller.jumpTo(i); controller.play({ fromGesture: true }); } },
     ].filter(Boolean),
   });
@@ -981,11 +1673,21 @@ function openOverflow() {
   openActionList({
     title: 'More',
     items: [
-      { icon: 'list', label: 'Contents', onSelect: () => openContents({ doc, index: controller.index, pageMap, onJump: (i) => goTo(i) }) },
+      reader.mode === 'book' && reader.book.toc.length
+        ? { icon: 'list', label: 'Contents', onSelect: () => openBookContents({ toc: reader.book.toc, now: '', onGo: async (href) => { const i = await reader.book.goToHref(href); if (i >= 0) goTo(i); } }) }
+        : { icon: 'list', label: 'Contents', onSelect: () => openContents({ doc, index: controller.index, pageMap, onJump: (i) => goTo(i) }) },
       pageMap.maxPage > 1 && pageMap.known ? { icon: 'file', label: 'Go to page', onSelect: () => openGoToPage({ pages: pageMap.maxPage, page: pageMap.pageOfSentence[controller.index] || 1, onGo: goToPage }) } : null,
+      reader.mode === 'book' ? { icon: 'file', label: 'Go to location', onSelect: () => {
+        const total = bookWhere?.total > 1 ? bookWhere.total : 100;
+        openGoToPage({ title: 'Go to location', noun: 'place', pages: total, page: Math.max(1, Math.round((bookWhere?.fraction ?? 0) * total)) || 1, onGo: async (n) => { const i = await reader.book.goToFraction((n - 1) / Math.max(1, total - 1)); if (i >= 0) goTo(i); } });
+      } } : null,
       { icon: 'bookmark', label: 'Bookmarks and highlights', onSelect: () => openNotes() },
       { icon: 'search', label: 'Search in text', onSelect: () => openSearchSheet({ find: (q) => findInDocument(doc, q), onJump: goTo }) },
       { icon: 'bookmark', label: 'Add bookmark', onSelect: () => addBookmark() },
+      { icon: 'share', label: 'Share a passage', detail: 'A card, an audio clip, a video, or the text with its source.', onSelect: () => openShare(controller.index) },
+      currentId ? { icon: 'shelf', label: 'Shelves and status', onSelect: () => openShelves([currentId]) } : null,
+      exporter.supported ? { icon: 'voice', label: 'Export as audiobook', detail: 'One audio file, with chapters.', onSelect: () => exportAudiobook() } : null,
+      controller.kind === 'native' ? { icon: 'voice', label: 'Voice', onSelect: () => openVoices() } : null,
       { icon: 'focus', label: 'Hide the bars', detail: 'Tap the space around the text to bring them back.', onSelect: () => reader.setFocus(true) },
       hasNotes ? { icon: 'aside', label: 'What was set aside', onSelect: () => openSetAside() } : null,
       { icon: 'graduation', label: 'Academic mode', detail: 'Skips citations, bracketed numbers and web addresses.', switch: { value: academic, onChange: (on) => setAcademic(on) } },
@@ -1028,6 +1730,7 @@ function openNotes() {
   openNotesSheet({
     load: () => notes.list(id),
     onJump: goTo,
+    onShare: (sentence) => openShare(sentence),
     onRemove: async (nid) => { await notes.remove(nid); paintMarks(); },
     onExport: async () => {
       const md = await notes.exportMarkdown(id, currentItem?.title || 'Untitled');
@@ -1056,8 +1759,8 @@ function openQuick() {
     onSpeed: (v) => setSpeed(v),
     onPrefs: (patch) => applyPrefsPatch(patch),
     onMore: () => openSettings('reader'),
-    view: isPdfItem() ? reader.mode : null,
-    onView: (v) => setReadMode(v),
+    view: isPdfItem() ? reader.mode : isBookItem() ? (reader.mode === 'book' ? 'pages' : 'text') : null,
+    onView: (v) => setReadMode(!isPdfItem() && v === 'pages' ? 'book' : v),
   });
 }
 
@@ -1088,7 +1791,7 @@ function setSleep(minutes) {
   reader.setSleep(label());
   sleepTick = setInterval(() => reader.setSleep(label()), 20_000);
   sleepTimer = setTimeout(() => {
-    controller.pause();
+    pauseSoftly();
     clearSleep();
     sound.play('sleep');
     toast('Sleep timer finished.');
@@ -1164,6 +1867,8 @@ function openAdd() {
     onGetBook: () => openExternal('https://play.google.com/books'),
     onConnect: () => connectBooks(),
     onShowBooks: () => library.setBooksConnected(true, { show: true }),
+    onFindBooks: () => openFindBooks(),
+    onScan: native ? () => scanPages() : null,
     booksConnected,
   });
 }
@@ -1211,7 +1916,15 @@ async function removeItems(ids, { leave = false } = {}) {
       for (const it of gone) await history.restore(it).catch(() => {});
       refreshLibrary();
     },
-    onExpire: () => { for (const it of gone) { notes.removeAll(it.id).catch(() => {}); if (it.pdf?.key) fileStore.remove(it.pdf.key).catch(() => {}); } },
+    onExpire: () => {
+      for (const it of gone) {
+        notes.removeAll(it.id).catch(() => {});
+        shelves.removeItem(it.id).catch(() => {});
+        if (it.pdf?.key) fileStore.remove(it.pdf.key).catch(() => {});
+        if (it.book?.key) fileStore.remove(it.book.key).catch(() => {});
+      }
+      refreshShelves();
+    },
   });
 }
 
@@ -1223,8 +1936,10 @@ function confirmClear() {
       intro: 'This cannot be undone.',
       items: [
         { icon: 'trash', label: 'Clear', danger: true, onSelect: async () => {
-          if (currentId) { keepAlive = false; controller.stop(); currentId = null; reader.pages.close(); pagesFor = null; }
+          const all = items.map((i) => i.id);
+          if (currentId) { keepAlive = false; controller.stop(); currentId = null; closePages(); }
           await history.clear();
+          for (const id of all) shelves.removeItem(id).catch(() => {});
           fileStore.clear().catch(() => {});
           refreshLibrary();
           settings.say('Library cleared.');
@@ -1284,11 +1999,16 @@ function openSettings(from) {
 }
 function closeSettings() {
   engine.cancel?.();
+  controller.stopSample?.();
   showView(settingsReturn === 'reader' && currentId ? 'reader' : 'library');
 }
 
 let previewing = false;
 function previewVoice(uri) {
+  if (controller.kind === 'native' && typeof controller.sample === 'function') {
+    controller.sample(SAMPLE_TEXT, uri || currentVoice).catch(() => toast("Couldn't play a sample."));
+    return;
+  }
   const state = controller.state;
   if (state === STATES.PLAYING || state === STATES.PREPARING) controller.pause();
   if (controller.state === STATES.PAUSED) controller.jumpTo(controller.index); // so play starts the sentence again
@@ -1376,7 +2096,7 @@ if (native) {
   quiet(() => ShareIn.addListener('shared', takeShared));
   quiet(() => ShareIn.addListener('action', takeShared));
   quiet(() => FileIn.addListener('file', (f) => handleFile(f)));
-  quiet(() => App.addListener('resume', takeShared));
+  quiet(() => App.addListener('resume', () => { takeShared(); quiet(() => controller.resync?.()); }));
   quiet(() => App.addListener('backButton', goBack));
 }
 quiet(() => App.addListener('pause', () => flushPosition()));
@@ -1385,7 +2105,7 @@ window.addEventListener('pagehide', flushPosition);
 showView('library');
 refreshLibrary();
 // Files whose library item has gone (aged out, or removed in another session) are let go at start-up.
-quiet(async () => fileStore.keepOnly((await history.list()).map((i) => i.pdf?.key).filter(Boolean)));
+quiet(async () => fileStore.keepOnly((await history.list()).flatMap((i) => [i.pdf?.key, i.book?.key]).filter(Boolean)));
 books.isConnected().then((on) => {
   booksConnected = on;
   library.setBooksConnected(on);
@@ -1425,5 +2145,17 @@ if (!native) {
     goBack,
     progressOf,
     setBooksConnected: (on) => { booksConnected = on; library.setBooksConnected(on); },
+    /** Lets a test stand in for the phone's Exporter plugin (or pass null for none). */
+    setExporter: (plugin) => { exporter = createExporter(plugin); },
+    openShare,
+    openVoicesWith: (c) => openVoicesSheet({ controller: c, getVoiceId: () => 'system:default', onSelect: () => {}, onSample: async () => {}, onChanged: () => {}, say: () => {} }),
+    openFindBooks,
+    openShelves,
+    newShelf,
+    exportAudiobook,
+    shelves,
+    catalogue,
+    libraryItems: () => libraryItems,
+    openBookPages,
   };
 }

@@ -536,8 +536,13 @@ ${styled('Heading3', 'Detail')}
 <w:p><w:pPr/></w:p>
 </w:body></w:document>`;
   const core = '<?xml version="1.0"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Planning Rationale</dc:title></cp:coreProperties>';
-  return zipSync({ '[Content_Types].xml': strToU8('<Types/>'), 'word/document.xml': strToU8(doc), 'docProps/core.xml': strToU8(core) });
+  return zipSync({ '[Content_Types].xml': strToU8('<Types/>'), 'word/document.xml': strToU8(doc), 'word/styles.xml': strToU8(STYLES), 'word/numbering.xml': strToU8(NUMBERING), 'docProps/core.xml': strToU8(core) });
 }
+// Word writes these two parts whenever a file uses named styles or lists; mammoth needs them.
+const style = (id, name) => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/></w:style>`;
+const STYLES = `<?xml version="1.0"?><w:styles ${W}>${style('Title', 'Title')}${[1, 2, 3, 4, 5, 6].map((n) => style(`Heading${n}`, `heading ${n}`)).join('')}</w:styles>`;
+const NUMBERING = `<?xml version="1.0"?><w:numbering ${W}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
+const docxWith = (body, extra = {}) => zipSync({ '[Content_Types].xml': strToU8('<Types/>'), 'word/document.xml': strToU8(`<?xml version="1.0"?><w:document ${W}><w:body>${body}</w:body></w:document>`), 'word/styles.xml': strToU8(STYLES), ...extra });
 
 describe('Word documents', () => {
   it('reads headings with their level, list items, table rows and joined runs', async () => {
@@ -552,6 +557,22 @@ describe('Word documents', () => {
       { id: 4, type: 'listItem', text: 'First point' },
       { id: 5, type: 'tableRow', text: 'Unit: A, Height: 12 m' }, // the first row is the header
     ]);
+  });
+  it('sets footnotes aside instead of reading them mid-sentence', async () => {
+    const W2 = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const note = `<?xml version="1.0"?><w:footnotes ${W2}><w:footnote w:id="0"><w:p><w:r><w:t>sep</w:t></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>See the 1974 staff report.</w:t></w:r></w:p></w:footnote></w:footnotes>`;
+    const bytes = docxWith(`<w:p>${run('The ward grew quickly.')}<w:r><w:footnoteReference w:id="1"/></w:r>${run(' Then it slowed.')}</w:p>`, { 'word/footnotes.xml': strToU8(note) });
+    const r = await open(bytes, { name: 'f.docx' });
+    expect(texts(r).join(' ')).not.toMatch(/1974|\[1\]/);
+    expect(texts(r)).toEqual(['The ward grew quickly. Then it slowed.']);
+    expect(r.setAside.footnotes).toBe(1);
+  });
+  it('reads a table with a heading row as "Heading: value" lines, and keeps lists and quotes in order', async () => {
+    const cell = (t) => `<w:tc><w:p>${run(t)}</w:p></w:tc>`;
+    const row = (...c) => `<w:tr>${c.map(cell).join('')}</w:tr>`;
+    const r = await open(docxWith(`<w:p>${run('Before.')}</w:p><w:tbl>${row('Street', 'Units')}${row('Dundas', 'twelve')}${row('Queen', 'nine')}</w:tbl><w:p>${run('After.')}</w:p>`), { name: 't.docx' });
+    expect(texts(r)).toEqual(['Before.', 'Street: Dundas, Units: twelve', 'Street: Queen, Units: nine', 'After.']);
+    expect(r.blocks.map((b) => b.type)).toEqual(['paragraph', 'tableRow', 'tableRow', 'paragraph']);
   });
   it('falls back to the file name for a title', async () => {
     const bytes = zipSync({ 'word/document.xml': strToU8(`<?xml version="1.0"?><w:document ${W}><w:body><w:p>${run('Hello there.')}</w:p></w:body></w:document>`) });

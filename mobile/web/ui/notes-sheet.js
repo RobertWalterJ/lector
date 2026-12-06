@@ -6,9 +6,9 @@ import { openSheet } from './sheet.js';
 
 /**
  * @param {{load: () => Promise<object[]>, onJump: (sentence: number) => void, onRemove: (id: string) => Promise<void>,
- *   onExport: () => void}} o
+ *   onExport: () => void, onShare?: (sentence: number) => void}} o
  */
-export function openNotesSheet({ load, onJump, onRemove, onExport }) {
+export function openNotesSheet({ load, onJump, onRemove, onExport, onShare }) {
   return openSheet({
     title: 'Bookmarks and highlights',
     build(body, api) {
@@ -31,6 +31,7 @@ export function openNotesSheet({ load, onJump, onRemove, onExport }) {
               h('span', { class: 'note-text' },
                 h('span', { class: 'note-main', text: type === 'bookmark' ? (r.label || `Sentence ${r.sentence + 1}`) : r.text }),
                 r.note ? h('span', { class: 'note-note', text: r.note }) : null)),
+            type === 'highlight' && onShare ? h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Share this highlight' }, on: { click: () => { api.close(); onShare(r.sentence); } } }, icon('share', 20)) : null,
             h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Remove this one' }, on: { click: async () => { await onRemove(r.id); paint(); } } }, icon('x', 20))))));
         };
         group('bookmark', 'Bookmarks');

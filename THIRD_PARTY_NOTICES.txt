@@ -22,6 +22,60 @@ Bundled in this release:
     Unzips EPUB and Word files, on the phone.
     https://github.com/101arrowz/fflate
 
+  mammoth 1.13.1 (Android app only; Word files)
+    Licence: BSD 2-Clause. Copyright (c) Michael Williamson. Its own
+    dependencies: jszip (MIT or GPL-3.0), @xmldom/xmldom (MIT), underscore (MIT),
+    lop (BSD 2-Clause), base64-js (MIT), dingbat-to-unicode (BSD 2-Clause),
+    xmlbuilder (MIT). Reads headings, lists, tables and footnotes from .docx
+    files, on the phone.
+    https://github.com/mwilliamson/mammoth.js
+
+  foliate-js, commit 78914aef4466eb960965702401634c2cb348e9b1 (Android app
+  only; books), vendored under mobile/web/vendor/foliate-js
+    Licence: MIT. Copyright (c) 2022 John Factotum. Opens EPUB, MOBI/AZW3, FB2
+    and comic (CBZ) files and draws the paginated Pages view for books, on the
+    phone. It includes zip.js (BSD 3-Clause, Copyright (c) 2013 Gildas Lormeau)
+    and fflate (MIT, Copyright (c) 2023 Arjun Barrett). Its PDF reader is not
+    included.
+    https://github.com/johnfactotum/foliate-js
+
+  @capacitor/camera 9.0.0 (Android app only)
+    Licence: MIT. Copyright (c) Ionic. Takes a photo when the user taps
+    "Scan a page".
+    https://github.com/ionic-team/capacitor-plugins
+
+  Google ML Kit Text Recognition 16.0.1 (Android app only; proprietary,
+  distributed through Google's Maven repository under the ML Kit terms). The
+  Latin model is bundled in the app and reads scanned pages on the phone. No
+  image or text is sent to Google.
+    https://developers.google.com/ml-kit/vision/text-recognition/v2
+
+  sherpa-onnx 2.0.3 (Android app only; neural voices)
+    Licence: Apache License 2.0. Copyright (c) the k2-fsa authors. Runs the
+    downloadable neural voices on the phone, with ONNX Runtime (MIT, Microsoft)
+    and eSpeak NG data (GPL-3.0-or-later, the eSpeak NG authors) for the sounds.
+    https://github.com/k2-fsa/sherpa-onnx
+
+  Downloadable neural voices (Android app only; each downloaded only when the
+  user asks, and checked against a fixed SHA-256 before use):
+    Kokoro 82M, English int8 (Bella, Michael, Emma): Apache License 2.0,
+    hexgrad, https://huggingface.co/hexgrad/Kokoro-82M
+    Alba (Piper): CC BY 4.0, recorded by the Centre for Speech Technology
+    Research, University of Edinburgh, https://datashare.ed.ac.uk/handle/10283/3270
+    Cori (Piper): public domain, LibriVox recordings, voice trained by Bryce
+    Beattie, https://brycebeattie.com/files/tts/
+    Joe (Piper): CC0, Nabu Casa voice datasets, https://github.com/NabuCasa/voice-datasets
+    Piper voices: https://github.com/rhasspy/piper
+
+  Apache Commons Compress 1.27.1 (Android app only)
+    Licence: Apache License 2.0. Copyright (c) The Apache Software Foundation.
+    Unpacks the voice downloads (tar.bz2).
+    https://commons.apache.org/proper/commons-compress/
+
+  AndroidX Media 1.7.1 (Android app only)
+    Licence: Apache License 2.0. Copyright (c) The Android Open Source Project.
+    The lock-screen and notification controls for reading aloud.
+
   @capacitor/clipboard 9.0.2 (Android app only)
     Licence: MIT. Copyright (c) Ionic. Reads the copied text when the user
     asks for "Read what I copied".

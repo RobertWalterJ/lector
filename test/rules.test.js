@@ -57,10 +57,12 @@ describe('code rules (spec 7.2)', () => {
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     // Approved in spec 7.3: Readability, pdf.js (Phase 3). The Natural voice runs on onnxruntime-web (exact version)
     // with phonemizer (espeak-ng) for the sounds; the Kokoro libraries were removed on 2026-10-17.
-    expect(Object.keys(pkg.dependencies).sort()).toEqual(['@mozilla/readability', 'fflate', 'onnxruntime-web', 'pdfjs-dist', 'phonemizer']);
+    expect(Object.keys(pkg.dependencies).sort()).toEqual(['@mozilla/readability', 'fflate', 'mammoth', 'onnxruntime-web', 'pdfjs-dist', 'phonemizer']);
     // Document reading (2026-12-05): both pinned exactly. pdfjs-dist 6.3.289 is the version measured on Robert's phone.
     expect(pkg.dependencies['pdfjs-dist']).toBe('6.3.289');
     expect(pkg.dependencies.fflate).toMatch(/^\d/);
+    // Word files (2026-12-06, Lector 0.7): mammoth, pinned exactly, loaded only when a .docx opens.
+    expect(pkg.dependencies.mammoth).toBe('1.13.1');
     expect(pkg.dependencies['onnxruntime-web']).toMatch(/^\d/); // an exact version, no range
   });
 });

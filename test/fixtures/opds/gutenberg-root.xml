@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Our own sample, shaped like a Project Gutenberg OPDS start page. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+  <id>https://www.gutenberg.org/ebooks.opds/</id>
+  <title>Sample Gutenberg start page</title>
+  <updated>2026-01-01T00:00:00+00:00</updated>
+  <link rel="self" href="/ebooks.opds/" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="start" href="/ebooks.opds/" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="search" href="/ebooks/search.opds/?query={searchTerms}" type="application/atom+xml"/>
+  <entry>
+    <updated>2026-01-01T00:00:00+00:00</updated>
+    <id>https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads</id>
+    <title>Popular</title>
+    <content type="text">Our most popular books.</content>
+    <link type="application/atom+xml;profile=opds-catalog;kind=acquisition" rel="http://opds-spec.org/sort/popular" href="/ebooks/search.opds/?sort_order=downloads"/>
+  </entry>
+  <entry>
+    <updated>2026-01-01T00:00:00+00:00</updated>
+    <id>https://www.gutenberg.org/ebooks/search.opds/?sort_order=release_date</id>
+    <title>Latest</title>
+    <content type="text">Our latest releases.</content>
+    <link type="application/atom+xml;profile=opds-catalog;kind=acquisition" rel="http://opds-spec.org/sort/new" href="/ebooks/search.opds/?sort_order=release_date"/>
+  </entry>
+  <entry>
+    <updated>2026-01-01T00:00:00+00:00</updated>
+    <id>https://www.gutenberg.org/ebooks/authors/search.opds/</id>
+    <title>Authors</title>
+    <content type="text">Browse by author.</content>
+    <link type="application/atom+xml;profile=opds-catalog;kind=navigation" rel="subsection" href="/ebooks/authors/search.opds/"/>
+  </entry>
+  <entry>
+    <updated>2026-01-01T00:00:00+00:00</updated>
+    <id>https://elsewhere.example/tracker</id>
+    <title>Off-site shelf (must be ignored)</title>
+    <link type="application/atom+xml;profile=opds-catalog;kind=navigation" rel="subsection" href="http://elsewhere.example/feed"/>
+  </entry>
+</feed>

@@ -20,11 +20,15 @@ export function openPlayBooksNotice({ onAnyway, anywayLabel = 'Read the quote an
   });
 }
 
-export const ACCEPT = '.pdf,.epub,.docx,.txt,.md,application/pdf,application/epub+zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain';
+/** The book formats Lector opens (lib/book.js keeps the same list; a test checks they agree). */
+export const BOOK_EXTENSIONS = Object.freeze(['epub', 'mobi', 'azw', 'azw3', 'prc', 'fb2', 'fbz', 'cbz']);
+export const ACCEPT = `.pdf,${BOOK_EXTENSIONS.map((e) => `.${e}`).join(',')},.docx,.txt,.md,application/pdf,application/epub+zip,application/x-mobipocket-ebook,application/vnd.amazon.ebook,application/x-fictionbook+xml,application/vnd.comicbook+zip,application/x-cbz,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain`;
 
 /**
  * @param {{onRead: (text: string) => void, onPickFile: () => void, onReadClipboard: () => void,
- *   readClipboard: () => Promise<string>, onGetBook: () => void, onConnect: () => void, onShowBooks: () => void, booksConnected: boolean}} cb
+ *   readClipboard: () => Promise<string>, onGetBook: () => void, onConnect: () => void, onShowBooks: () => void, booksConnected: boolean,
+ *   onFindBooks?: () => void, onScan?: () => void}} cb
+ *   onScan is given only where the camera can be used (the Android app)
  */
 export function openAddSheet(cb) {
   return openSheet({
@@ -64,7 +68,9 @@ export function openAddSheet(cb) {
         readBtn,
         h('h3', { class: 'label sheet-label', text: 'Or add from' }),
         h('ul', { class: 'action-list' },
-          rowOf('file', 'Open a document', 'PDF, EPUB, Word or a text file', cb.onPickFile),
+          rowOf('file', 'Open a document', 'PDF, book, Word or a text file', cb.onPickFile),
+          cb.onFindBooks ? rowOf('book', 'Find free books', 'Project Gutenberg and Standard Ebooks', cb.onFindBooks) : null,
+          cb.onScan ? rowOf('camera', 'Scan a page', 'Photograph a printed page and Lector reads it aloud', cb.onScan) : null,
           rowOf('clipboard', 'Read what I copied', 'Reads a link or text from your clipboard', cb.onReadClipboard),
           rowOf('external', 'Bring in a book from Play Books', 'On a computer, open play.google.com/books, choose a book\u2019s \u22EE menu, then Export as EPUB. Save it to Google Drive, then open it in Lector from Drive. Only books without copy protection can be exported.', cb.onGetBook),
           cb.booksConnected

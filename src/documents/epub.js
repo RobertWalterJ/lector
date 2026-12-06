@@ -29,6 +29,9 @@ export function isDrm(files) {
   });
 }
 
+/** True when a rights file only a protected book carries is present (used before opening a book). */
+export const hasDrmMarkers = (files) => DRM_MARKERS.some((f) => files[f]);
+
 /** Encrypted bytes decode to replacement and control characters, never to markup. */
 function looksEncrypted(text) {
   const sample = text.slice(0, 4000);
@@ -119,6 +122,6 @@ export function readEpub(files) {
   }
   // A rights file plus no readable text means the chapters are encrypted in a way encryption.xml
   // did not declare (Adobe, Readium LCP, Apple, Kobo). Say so plainly rather than "unreadable".
-  if (!blocks.length && (encrypted || DRM_MARKERS.some((f) => files[f]))) throw new DocumentError('drm');
+  if (!blocks.length && (encrypted || hasDrmMarkers(files))) throw new DocumentError('drm');
   return { title: dc('title'), author: dc('creator'), blocks, truncated };
 }

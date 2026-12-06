@@ -59,7 +59,8 @@ const PAUSES = [
 
 /**
  * @param {object} cb  getPrefs, onPrefs(patch)->prefs, getSpeed, onSpeed, engine, voiceURI, onVoice, onPreview, onBack,
- *   onClearRecent, onBackup, onRestore(file), booksConnected, onConnectBooks, onDisconnectBooks, onLicences, version
+ *   onClearRecent, onBackup, onRestore(file), booksConnected, onConnectBooks, onDisconnectBooks, onLicences, version,
+ *   openVoices and voiceLabel (the Android app: the Voices screen replaces the plain list)
  */
 export function createSettings(cb) {
   const backBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Back to library' }, on: { click: () => cb.onBack() } }, icon('back', 24));
@@ -70,6 +71,7 @@ export function createSettings(cb) {
   const status = h('p', { class: 'fine settings-status', attrs: { role: 'status', 'aria-live': 'polite' } });
   let booksRow = null;
   let unsubUpdates = null;
+  let paintVoiceLabel = () => {};
 
   function build() {
     let prefs = cb.getPrefs();
@@ -107,11 +109,25 @@ export function createSettings(cb) {
       }
     };
     Promise.resolve(cb.engine.voices()).then((v) => { all = v; selected = cb.voiceURI(); paintVoices(); }).catch(() => { all = []; paintVoices(); });
-    const previewBtn = h('button', { class: 'btn btn-secondary btn-block', attrs: { type: 'button' }, on: { click: () => cb.onPreview(selected) } }, icon('speaker', 20), h('span', { text: 'Hear this voice' }));
+    const previewBtn = h('button', { class: 'btn btn-secondary btn-block', attrs: { type: 'button' }, on: { click: () => cb.onPreview(cb.openVoices ? cb.voiceURI() : selected) } }, icon('speaker', 20), h('span', { text: 'Hear this voice' }));
+
+    // On the phone the Voices screen replaces the plain list: natural voices, sizes, samples, remove.
+    let voiceBlock = [section('Voice', voiceBox, h('div', { attrs: { style: 'margin-top:12px' } }, previewBtn))];
+    if (cb.openVoices) {
+      const detail = h('span', { class: 'action-detail', text: '' });
+      paintVoiceLabel = async () => { try { detail.textContent = await cb.voiceLabel(); } catch { detail.textContent = ''; } };
+      paintVoiceLabel();
+      voiceBlock = [section('Voice',
+        h('button', { class: 'row-card voice-open', attrs: { type: 'button' }, on: { click: () => cb.openVoices() } },
+          h('span', { class: 'action-icon' }, icon('speaker', 22)),
+          h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: 'Choose a voice' }), detail),
+          h('span', { class: 'action-chev' }, icon('chevron', 20))),
+        h('div', { attrs: { style: 'margin-top:4px' } }, previewBtn))];
+    }
 
     // Reading
     const speed = segmented({ label: 'Speed', options: SPEED.PRESETS.map((v) => ({ value: v, label: `${v.toFixed(1)}×`, aria: `${v.toFixed(1)} times` })), value: cb.getSpeed(), onChange: (v) => cb.onSpeed(v) });
-    const pdfView = segmented({ label: 'Open PDFs as', options: [{ value: 'text', label: 'Text' }, { value: 'pages', label: 'Pages' }], value: prefs.pdfView === 'pages' ? 'pages' : 'text', onChange: (v) => apply({ pdfView: v }) });
+    const pdfView = segmented({ label: 'Open PDFs and books as', options: [{ value: 'text', label: 'Text' }, { value: 'pages', label: 'Pages' }], value: prefs.pdfView === 'pages' ? 'pages' : 'text', onChange: (v) => apply({ pdfView: v }) });
     const pause = segmented({ label: 'Pause between paragraphs', options: PAUSES, value: PAUSES.reduce((b, p) => (Math.abs(p.value - prefs.paragraphPauseMs) < Math.abs(b.value - prefs.paragraphPauseMs) ? p : b)).value, onChange: (v) => apply({ paragraphPauseMs: v }) });
 
     // Page
@@ -155,13 +171,13 @@ export function createSettings(cb) {
 
     scroll.replaceChildren(
       h('div', { class: 'column' },
-        section('Voice', voiceBox, h('div', { attrs: { style: 'margin-top:12px' } }, previewBtn)),
+        ...voiceBlock,
         section('Reading',
           h('p', { class: 'set-sub', text: 'Speed' }), speed,
           h('div', { class: 'set-list' },
             switchRow('Underline each word', 'Follow the voice word by word.', 'wordHighlight'),
             switchRow('Academic mode for PDFs', 'Skips citations, bracketed numbers and web addresses while reading.', 'academicPdf')),
-          h('p', { class: 'set-sub', text: 'Open PDFs as' }), pdfView,
+          h('p', { class: 'set-sub', text: 'Open PDFs and books as' }), pdfView,
           h('p', { class: 'view-note', text: 'Pages shows the real page when the file is saved on this phone. You can switch any time in the Aa menu.' }),
           h('p', { class: 'set-sub', text: 'Pause between paragraphs' }), pause),
         section('Page',
@@ -183,7 +199,7 @@ export function createSettings(cb) {
         soundBox,
         updatesSection(),
         section('About',
-          h('p', { class: 'about-text', text: 'Everything stays on this phone. No accounts, no tracking. The network is used only for a page or PDF link you send, the voice download, and Google Play Books if you connect it.' }),
+          h('p', { class: 'about-text', text: 'Everything stays on this phone. No accounts, no tracking. The network is used only for a page or PDF link you send, natural voice downloads (checked before use), free books when you browse them, and Google Play Books if you connect it.' }),
           h('p', { class: 'about-meta' }, h('span', { text: `Lector ${cb.version}` }), ' ', h('button', { class: 'btn-text', attrs: { type: 'button' }, text: 'Licences', on: { click: () => cb.onLicences() } }))),
       ));
   }
@@ -296,6 +312,8 @@ export function createSettings(cb) {
     /** Rebuilds the screen from the current prefs (on opening, and after a restore). */
     open() { status.textContent = ''; build(); scroll.scrollTop = 0; },
     refreshBooks: paintBooksRow,
+    /** The line under "Choose a voice" (after the voice changes). */
+    refreshVoice() { paintVoiceLabel(); },
     say(msg) { status.textContent = msg; },
     focusBack: () => backBtn.focus(),
   };

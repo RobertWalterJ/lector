@@ -5,6 +5,7 @@
 import { sanitizePrefs } from '../../../src/shared/storage.js';
 import { PREFS_KEY } from './prefs.js';
 import { createNotes } from './notes.js';
+import { createShelves } from './collections.js';
 
 export const BACKUP = Object.freeze({ APP: 'lector', FORMAT: 1, MAX_BYTES: 200 * 1024 * 1024, HISTORY_DB: 'lector-history', HISTORY_STORE: 'items' });
 
@@ -77,6 +78,9 @@ function cleanItem(it) {
     openedAt: num(it.openedAt, Date.now()),
   };
   if (isObj(it.notes)) out.notes = it.notes;
+  if (typeof it.author === 'string' && it.author) out.author = str(it.author, 300);
+  // A small cover (lib/covers.js): only a JPEG data URL of a sensible size is kept.
+  if (typeof it.cover === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(it.cover) && it.cover.length <= 150_000) out.cover = it.cover;
   return out;
 }
 
@@ -110,7 +114,9 @@ function parse(text) {
 
 /**
  * @param {{idb?: IDBFactory, storage?: Storage, now?: number}} [deps]
- * @returns {Promise<Blob>} JSON: { app, format, createdAt, prefs, history, notes }
+ * @returns {Promise<Blob>} JSON: { app, format, createdAt, prefs, history, notes, shelves? }. `shelves` (collections, tags,
+ *   reading states; lib/collections.js) is an optional section added in 0.7: format stays 1, older backups import
+ *   without it, and an older Lector ignores it.
  */
 export async function exportBackup({ idb = globalThis.indexedDB, storage = globalThis.localStorage, now = Date.now() } = {}) {
   let prefs = null;
@@ -123,6 +129,8 @@ export async function exportBackup({ idb = globalThis.indexedDB, storage = globa
   const history = (Array.isArray(rows) ? rows : []).map(cleanItem).filter(Boolean);
   const notes = await createNotes(idb).all();
   const body = { app: BACKUP.APP, format: BACKUP.FORMAT, createdAt: now, prefs: prefs ? sanitizePrefs(prefs) : null, history, notes };
+  const shelves = await createShelves(idb).exportData();
+  if (shelves.collections.length || shelves.items.length) body.shelves = shelves;
   return new Blob([JSON.stringify(body)], { type: 'application/json' });
 }
 
@@ -131,7 +139,8 @@ export async function exportBackup({ idb = globalThis.indexedDB, storage = globa
  * sanitizePrefs); library items are added, or replace an item only when the backup's copy was opened
  * more recently; notes are added when not already present. Nothing is deleted.
  * @param {Blob|File} file
- * @returns {Promise<{prefs: boolean, history: {added: number, updated: number, kept: number}, notes: {added: number}}>}
+ * @returns {Promise<{prefs: boolean, history: {added: number, updated: number, kept: number}, notes: {added: number},
+ *   shelves: {collections: number, items: number}}>}
  */
 export async function importBackup(file, { idb = globalThis.indexedDB, storage = globalThis.localStorage } = {}) {
   if (!file || typeof file.text !== 'function') throw new BackupError('bad-file');
@@ -158,6 +167,7 @@ export async function importBackup(file, { idb = globalThis.indexedDB, storage =
   }
   if (writes.length) await historyTx(idb, 'readwrite', (s) => writes.forEach((w) => s.put(w)));
   const added = notes.length ? await createNotes(idb).restore(notes) : 0;
+  const shelves = isObj(data.shelves) ? await createShelves(idb).restore(data.shelves) : { collections: 0, items: 0 };
   if (prefs) storage.setItem(PREFS_KEY, JSON.stringify(prefs));
-  return { prefs: !!prefs, history, notes: { added } };
+  return { prefs: !!prefs, history, notes: { added }, shelves };
 }

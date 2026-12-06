@@ -125,16 +125,17 @@ export function createHistory(idb = globalThis.indexedDB) {
     async list(now = Date.now()) {
       const { keep, drop } = prune(await all(), now, maxAgeDays);
       if (drop.length) await tx('readwrite', (s) => drop.forEach((id) => s.delete(id)));
-      return keep.map(({ blocks, ...meta }) => ({ ...meta, progress: progressOf(meta) }));
+      // A book's section map is big and only the reader needs it, so the list carries just the key and format.
+      return keep.map(({ blocks, ...meta }) => ({ ...meta, ...(meta.book ? { book: { key: meta.book.key, format: meta.book.format } } : {}), progress: progressOf(meta) }));
     },
     async get(id) {
       return (await tx('readonly', (s) => s.get(id))) ?? null;
     },
     /** Adds or refreshes an item. Returns its id. */
-    async save({ kind, url = '', title, source = '', blocks, position = 0, sentences = 0, notes = null, cover = '', origin = '', pdf = null }, now = Date.now()) {
+    async save({ kind, url = '', title, source = '', blocks, position = 0, sentences = 0, notes = null, cover = '', origin = '', pdf = null, author = '', book = null }, now = Date.now()) {
       const id = itemKey({ kind, url, blocks });
       const old = await this.get(id);
-      const item = { id, kind, url, title, source, blocks, position: old?.position ?? position, sentences, ...(notes ? { notes } : {}), ...((cover || old?.cover) ? { cover: cover || old.cover } : {}), ...((origin || old?.origin) ? { origin: origin || old.origin } : {}), ...((pdf || old?.pdf) ? { pdf: pdf || old.pdf } : {}), ...(old?.view ? { view: old.view } : {}), ...(typeof old?.academic === 'boolean' ? { academic: old.academic } : {}), addedAt: old?.addedAt ?? now, openedAt: now };
+      const item = { id, kind, url, title, source, blocks, position: old?.position ?? position, sentences, ...(notes ? { notes } : {}), ...((cover || old?.cover) ? { cover: cover || old.cover } : {}), ...((origin || old?.origin) ? { origin: origin || old.origin } : {}), ...((pdf || old?.pdf) ? { pdf: pdf || old.pdf } : {}), ...((author || old?.author) ? { author: author || old.author } : {}), ...((book || old?.book) ? { book: book || old.book } : {}), ...(old?.view ? { view: old.view } : {}), ...(typeof old?.academic === 'boolean' ? { academic: old.academic } : {}), addedAt: old?.addedAt ?? now, openedAt: now };
       await tx('readwrite', (s) => s.put(item));
       await this.list(now);
       return id;
