@@ -22,6 +22,7 @@ import { ArticleError, fetchArticle, hostOf } from './lib/article.js';
 import { interpretShared } from './lib/shared-input.js';
 import { openFileBytes, DocumentError, typeLabel } from './lib/documents.js';
 import { createHistory, progressOf } from './lib/history.js';
+import { recentShortcuts, trimLabel } from './lib/shortcuts.js';
 import { effectivePrefs, loadPrefs, updatePrefs } from './lib/prefs.js';
 import { createDocCache } from './lib/doc-cache.js';
 import { createNotes } from './lib/notes.js';
@@ -238,13 +239,32 @@ function showView(next) {
 }
 
 async function refreshLibrary() {
+  let items = [];
   try {
-    library.refresh(await history.list(), { sort: prefs.librarySort });
+    items = await history.list();
+    library.refresh(items, { sort: prefs.librarySort });
   } catch {
     library.refresh([]);
   }
   paintMini();
+  syncShortcuts(items);
 }
+
+/** Keeps the launcher's long-press shortcuts pointing at the two latest items. Native only. */
+let shortcutsKey = '';
+async function syncShortcuts(items) {
+  if (!native) return;
+  try {
+    const list = recentShortcuts(items ?? (await history.list()));
+    const key = JSON.stringify(list);
+    if (key === shortcutsKey) return;
+    shortcutsKey = key;
+    await ShareIn.setRecentShortcuts({ items: list.map((i) => ({ ...i, title: trimLabel(i.title, 80) })) });
+  } catch {
+    shortcutsKey = ''; // plugin missing or failed: try again next time
+  }
+}
+
 
 /** Leaves the reader. Reading carries on behind the Library when it is playing (mini player). */
 function showHome() {
@@ -300,6 +320,7 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   } catch {
     id = null; // the page still reads if the recent list cannot be written
   }
+  if (id) syncShortcuts();
   if (token !== openToken) return;
   clearSleep();
   keepAlive = false;
@@ -334,7 +355,7 @@ async function openRecent(id) {
   const item = await history.get(id).catch(() => null);
   if (!item || !item.blocks) return refreshLibrary();
   startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: item.position ?? 0, cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined });
-  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin }).catch(() => {});
+  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin }).then(() => syncShortcuts()).catch(() => {});
 }
 
 const ERRORS = {
@@ -897,6 +918,46 @@ function openSleep() {
 }
 
 // ---- library actions ----------------------------------------------------------------------------
+/**
+ * "Save for later" from the share sheet: builds the item the way reading would, files it in the
+ * library, and leaves the reader and playback alone. When nothing else was on screen, the app steps
+ * back out of the way so Robert lands where he was.
+ */
+async function saveForLater(input) {
+  const r = interpretShared(input);
+  if (!r) return;
+  const idle = view === 'library' && !(currentId && controller.doc);
+  try {
+    let entry;
+    if (r.kind === 'text') {
+      const blocks = blocksFromText(r.text);
+      if (!blocks.length) throw new ArticleError('no-text');
+      entry = { kind: 'text', title: r.title, source: '', blocks };
+    } else {
+      const a = await fetchArticle(r.url, CapacitorHttp);
+      if (a.kind === 'pdf-bytes') {
+        const d = await openFileBytes(a.bytes, { name: a.name, mime: 'application/pdf' });
+        const label = d.pages ? `${typeLabel(d.kind)} · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}` : typeLabel(d.kind);
+        entry = { kind: 'document', title: d.title, source: label, blocks: d.blocks };
+      } else {
+        const site = hostOf(r.url);
+        entry = { kind: 'url', url: r.url, title: a.title || r.title || site, source: a.source || site, blocks: a.blocks };
+      }
+    }
+    const doc = buildDocument(entry.blocks, { title: entry.title, source: entry.source });
+    if (!doc.sentences.length) throw new ArticleError('no-text');
+    await history.save({ ...entry, sentences: doc.sentences.length });
+  } catch (e) {
+    const code = e instanceof ArticleError || e instanceof DocumentError ? (DOC_ERROR_KEY[e.code] ?? e.code) : 'unknown';
+    const [message] = code === 'http' ? [`That page didn't open (error ${e.detail || 'unknown'}).`] : ERRORS[code] ?? ['Something went wrong opening that page.'];
+    toast(message);
+    return;
+  }
+  await refreshLibrary();
+  toast('Saved to your library.');
+  if (idle) setTimeout(() => quiet(() => App.minimizeApp()), 1200);
+}
+
 function openAdd() {
   openAddSheet({
     onRead: (text) => openShared({ text }),
@@ -1061,10 +1122,11 @@ function handleShared(payload) {
   if (!payload?.text) return;
   if (key === lastShare.key && Date.now() - lastShare.at < 5000) return;
   lastShare = { key, at: Date.now() };
+  if (payload.mode === 'save') return saveForLater({ text: payload.text, subject: payload.subject });
   openShared({ text: payload.text, subject: payload.subject });
 }
 
-// Launcher shortcuts and the Quick Settings tile: continue, read what was copied, open a document.
+// Launcher shortcuts and the Quick Settings tile: continue, open-item, read what was copied, open a document.
 async function handleAction(payload) {
   const action = payload?.action;
   if (!action) return;
@@ -1072,6 +1134,13 @@ async function handleAction(payload) {
     const items = await history.list().catch(() => []);
     const last = [...items].sort((a, b) => b.openedAt - a.openedAt)[0];
     if (last) openRecent(last.id);
+  } else if (action === 'open-item') {
+    // A shortcut for a recent item: open it like a tap in the library, or just show the library.
+    if (payload.item && (await history.get(payload.item).catch(() => null))) openRecent(payload.item);
+    else {
+      if (view !== 'library') showHome();
+      else refreshLibrary();
+    }
   } else if (action === 'read-clipboard') readClipboardAndOpen();
   else if (action === 'open-document') pickFile();
 }
