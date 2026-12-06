@@ -144,7 +144,7 @@ describe('createUpdater', () => {
     expect(await u.install()).toBe(false);
     expect(u.state().error).toBe('Allow Lector to install updates, then tap Install again.');
     expect(u.state().update.build).toBe(9);
-    expect(plugin.install).toHaveBeenCalledWith({ assetId: 77 });
+    expect(plugin.install).toHaveBeenCalledWith({ assetId: '77' });
   });
 
   it('forgets the pass', async () => {
