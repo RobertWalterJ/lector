@@ -19,7 +19,7 @@ export function closeTop() {
 }
 
 /**
- * @param {{title: string, small?: boolean, build: (body: HTMLElement, api: {close: () => void}) => void, onClose?: () => void}} o
+ * @param {{title: string, small?: boolean, build: (body: HTMLElement, api: {close: () => void, setSub: (t: string) => void, setHeadAction: (el: HTMLElement | null) => void}) => void, onClose?: () => void}} o
  */
 export function openSheet({ title, small = false, build, onClose }) {
   const root = document.getElementById('sheet-root');
@@ -27,9 +27,11 @@ export function openSheet({ title, small = false, build, onClose }) {
   const titleId = `sheet-title-${++uid}`;
   const body = h('div', { class: 'sheet-body' });
   const closeBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Close' } }, icon('x', 22));
+  const sub = h('p', { class: 'sheet-sub', attrs: { hidden: true } });
+  const headSlot = h('div', { class: 'sheet-head-slot' });
   const sheet = h('div', { class: `sheet${small ? ' sheet-small' : ''}`, attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1' } },
     h('div', { class: 'sheet-grab', attrs: { 'aria-hidden': 'true' } }),
-    h('div', { class: 'sheet-head' }, h('h2', { class: 'sheet-title', text: title, attrs: { id: titleId } }), closeBtn),
+    h('div', { class: 'sheet-head' }, h('div', { class: 'sheet-head-text' }, h('h2', { class: 'sheet-title', text: title, attrs: { id: titleId } }), sub), headSlot, closeBtn),
     body,
   );
   const scrim = h('div', { class: 'scrim' });
@@ -38,6 +40,15 @@ export function openSheet({ title, small = false, build, onClose }) {
   const api = {
     body,
     sheet,
+    /** A quiet line under the title (empty text hides it). */
+    setSub(text) {
+      sub.textContent = text;
+      sub.hidden = !text;
+    },
+    /** A control beside the close button, such as a text button. */
+    setHeadAction(el) {
+      headSlot.replaceChildren(...(el ? [el] : []));
+    },
     close() {
       if (closed) return;
       closed = true;

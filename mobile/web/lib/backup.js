@@ -3,7 +3,7 @@
 // reached in each), settings, bookmarks and highlights. Cached documents are not included (they are
 // rebuilt from the file). Restoring merges: nothing already on the phone is wiped.
 import { sanitizePrefs } from '../../../src/shared/storage.js';
-import { PREFS_KEY } from './prefs.js';
+import { PREFS_KEY, sanitizeExtras } from './prefs.js';
 import { createNotes } from './notes.js';
 import { createShelves } from './collections.js';
 import { createUpNext } from './up-next.js';
@@ -129,7 +129,7 @@ export async function exportBackup({ idb = globalThis.indexedDB, storage = globa
   const rows = await historyTx(idb, 'readonly', (s) => s.getAll());
   const history = (Array.isArray(rows) ? rows : []).map(cleanItem).filter(Boolean);
   const notes = await createNotes(idb).all();
-  const body = { app: BACKUP.APP, format: BACKUP.FORMAT, createdAt: now, prefs: prefs ? sanitizePrefs(prefs) : null, history, notes };
+  const body = { app: BACKUP.APP, format: BACKUP.FORMAT, createdAt: now, prefs: prefs ? { ...sanitizePrefs(prefs), ...sanitizeExtras(prefs) } : null, history, notes };
   const shelves = await createShelves(idb).exportData();
   if (shelves.collections.length || shelves.items.length) body.shelves = shelves;
   const queued = createUpNext(storage).list();
@@ -151,7 +151,17 @@ export async function importBackup(file, { idb = globalThis.indexedDB, storage =
   const data = parse(await file.text());
   const items = (Array.isArray(data.history) ? data.history : []).map(cleanItem).filter(Boolean);
   const notes = (Array.isArray(data.notes) ? data.notes : []).map(cleanNote).filter(Boolean);
-  const prefs = isObj(data.prefs) ? sanitizePrefs(data.prefs) : null;
+  // The phone's own settings (sanitizeExtras) ride along. A backup made before they were saved lacks some or
+  // all of them: those keep the value already on the phone.
+  let prefs = null;
+  if (isObj(data.prefs)) {
+    let old = {};
+    try { old = JSON.parse(storage.getItem(PREFS_KEY) ?? 'null') ?? {}; } catch { old = {}; }
+    const merged = { ...sanitizeExtras(old) };
+    const fromBackup = sanitizeExtras(data.prefs);
+    for (const k of Object.keys(fromBackup)) if (k in data.prefs) merged[k] = fromBackup[k];
+    prefs = { ...sanitizePrefs(data.prefs), ...merged };
+  }
 
   const have = new Map(((await historyTx(idb, 'readonly', (s) => s.getAll())) ?? []).map((r) => [r.id, r]));
   const history = { added: 0, updated: 0, kept: 0 };

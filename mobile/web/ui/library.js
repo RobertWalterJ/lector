@@ -6,6 +6,9 @@ import { filterItems, searchItems, sortItems } from '../lib/history.js';
 import { icon } from './icons.js';
 import { haptic } from './controls.js';
 import { createMiniPlayer } from './mini-player.js';
+import { openPopover } from './popover.js';
+import { itemTile, kindLabel } from './tile.js';
+import { totalMinutes, formatListen, formatListenLong } from '../lib/listen-time.js';
 
 const DAY = 86_400_000;
 export function relativeDay(ts, now = Date.now()) {
@@ -29,15 +32,14 @@ const EMPTY_FILTER = {
   papers: 'No papers yet. Share a page from Chrome, paste a link, or add a PDF.',
   books: 'No books yet. Tap Add to open an EPUB or a long PDF.',
 };
-const UP_NEXT_SHOWN = 5;
 
 /**
  * @param {{onOpen: (id: string) => void, onRemove: (ids: string[]) => void, onAdd: () => void, onSettings: () => void,
  *   onSort: (sort: string) => void, onMini: {onToggle: () => void, onOpen: () => void, onClose: () => void},
  *   onShelve?: (ids: string[]) => void, onNewShelf?: () => void, onManageShelf?: (id: string) => void,
- *   onQueue?: (ids: string[]) => void, onUpNextMove?: (id: string, delta: number) => void, onUpNextRemove?: (id: string) => void }} cb
+ *   onQueue?: (ids: string[], where: 'next' | 'end') => void, onOpenQueue?: () => void }} cb
  *   The shelf callbacks are optional: without them the shelf chips are not shown. The Up next callbacks are
- *   optional too: onQueue adds the selected items to Up next; the other two reorder and remove in its list.
+ *   optional too: onQueue adds the selected items to Up next (at the front or the end); onOpenQueue opens its list.
  */
 export function createLibrary(cb) {
   let items = [];
@@ -52,7 +54,7 @@ export function createLibrary(cb) {
   let shelfFilter = ''; // a collection id, or '' for all
   let stateFilter = ''; // 'unread' | 'reading' | 'finished' | ''
   let upNext = []; // ids, in reading order
-  let upNextOpen = false; // showing all of them, not just the first few
+  let rate = 1; // the speech rate, for the time estimates
 
   // ---- top bars
   const searchBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Search your library' }, on: { click: () => openSearch() } }, icon('search', 24));
@@ -63,7 +65,7 @@ export function createLibrary(cb) {
   const selBar = h('header', { class: 'bar sel-bar', attrs: { hidden: true } },
     h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Cancel selection' }, on: { click: () => endSelect() } }, icon('x', 24)),
     selCount,
-    cb.onQueue ? h('button', { class: 'btn-text sel-shelve', attrs: { type: 'button' }, on: { click: () => { const ids = [...selected]; endSelect(); cb.onQueue(ids); } } }, icon('queue', 20), h('span', { text: 'Up next' })) : null,
+    cb.onQueue ? h('button', { class: 'btn-text sel-shelve', attrs: { type: 'button', 'aria-haspopup': 'menu' }, on: { click: (e) => openQueueMenu(e.currentTarget) } }, icon('queue', 20), h('span', { text: 'Up next' })) : null,
     cb.onShelve ? h('button', { class: 'btn-text sel-shelve', attrs: { type: 'button' }, on: { click: () => cb.onShelve([...selected]) } }, icon('shelf', 20), h('span', { text: 'Shelves' })) : null,
     h('button', { class: 'btn-text sel-remove', attrs: { type: 'button' }, on: { click: () => removeSelected() } }, icon('trash', 20), h('span', { text: 'Remove' })),
   );
@@ -78,7 +80,6 @@ export function createLibrary(cb) {
 
   // ---- body
   const cont = h('div', { class: 'continue-slot' });
-  const upNextSlot = h('div', { class: 'upnext-slot' });
   const updateBar = h('div', { class: 'update-banner', attrs: { role: 'status', hidden: true } });
   const tabEls = new Map();
   const tabs = h('div', { class: 'tabs', attrs: { role: 'tablist', 'aria-label': 'Filter the library' } });
@@ -96,10 +97,10 @@ export function createLibrary(cb) {
   const list = h('ul', { class: 'lib-list' });
   const empty = h('div', { class: 'empty', attrs: { hidden: true } });
   const fine = h('p', { class: 'fine', attrs: { hidden: true } });
-  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, updateBar, cont, upNextSlot, tabs, shelfRow, stateRow, tools, list, empty, fine));
+  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, updateBar, cont, tabs, shelfRow, stateRow, tools, list, empty, fine));
 
   const fab = h('button', { class: 'fab', attrs: { type: 'button' }, on: { click: () => { haptic(6); cb.onAdd(); } } }, icon('plus', 24), h('span', { text: 'Add' }));
-  const mini = createMiniPlayer(cb.onMini);
+  const mini = createMiniPlayer({ ...cb.onMini, onQueue: () => cb.onOpenQueue?.() });
 
   const el = h('section', { class: 'screen screen-library', attrs: { 'aria-label': 'Library' } }, topBar, selBar, searchBar, scroll, mini.el, fab);
 
@@ -222,11 +223,7 @@ export function createLibrary(cb) {
     paintChips();
     count.textContent = `${shown.length} ${shown.length === 1 ? 'item' : 'items'}`;
     list.replaceChildren(...shown.map(layout === 'grid' ? card : row));
-    // Continue card: the last item opened, when nothing narrows the list.
-    cont.replaceChildren();
-    const last = sortItems(items, 'recent')[0];
-    if (last && filter === 'all' && !query && !selecting) cont.append(continueCard(last));
-    paintUpNext();
+    paintContinue();
     empty.hidden = shown.length > 0;
     tools.hidden = !items.length;
     tabs.hidden = !items.length;
@@ -284,42 +281,63 @@ export function createLibrary(cb) {
   const metaOf = (it) => [it.kind === 'text' ? 'Pasted text' : it.source, stateOf(it) === 'finished' ? 'Finished' : relativeDay(it.openedAt)].filter(Boolean).join(' · ');
   const pctOf = (it) => Math.round((it.progress ?? 0) * 100);
 
-  function continueCard(it) {
+  function continueCard(it, queued = []) {
     const pct = pctOf(it);
     return h('div', { class: 'continue' },
-      h('button', { class: 'continue-open', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Continue reading ${it.title || 'Untitled'}, ${pct} percent read` }, on: { click: () => cb.onOpen(it.id) } },
-        h('span', { class: 'label', text: 'Continue' }),
-        h('span', { class: 'continue-title', text: it.title || 'Untitled' }),
-        h('span', { class: 'continue-meta', text: metaOf(it) }),
-        h('span', { class: 'bar-track', attrs: { 'aria-hidden': 'true' } }, h('span', { attrs: { style: `width:${pct}%` } })),
+      h('div', { class: 'continue-main' },
+        h('button', { class: 'continue-open', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Continue reading ${it.title || 'Untitled'}, ${pct} percent read` }, on: { click: () => cb.onOpen(it.id) } },
+          h('span', { class: 'label', text: 'Continue' }),
+          h('span', { class: 'continue-title', text: it.title || 'Untitled' }),
+          h('span', { class: 'continue-meta', text: metaOf(it) }),
+          h('span', { class: 'bar-track', attrs: { 'aria-hidden': 'true' } }, h('span', { attrs: { style: `width:${pct}%` } })),
+        ),
+        h('button', { class: 'play-btn continue-play', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Play ${it.title || 'Untitled'}` }, on: { click: () => { haptic(6); cb.onOpen(it.id); } } }, icon('play', 26)),
       ),
-      h('button', { class: 'play-btn continue-play', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Play ${it.title || 'Untitled'}` }, on: { click: () => { haptic(6); cb.onOpen(it.id); } } }, icon('play', 26)),
+      queued.length ? upNextFoot(queued) : null,
     );
   }
 
-  /** The Up next list under the Continue card: number, title, move up, move down, remove. */
-  function paintUpNext() {
-    upNextSlot.replaceChildren();
+  /** The Continue card (the last item opened) with the Up next footer inside it, when nothing narrows the list. */
+  function paintContinue() {
+    cont.replaceChildren();
+    if (filter !== 'all' || query || selecting) return;
     const byId = new Map(items.map((i) => [i.id, i]));
-    const ids = upNext.filter((id) => byId.has(id));
-    if (!ids.length || filter !== 'all' || query || selecting) return;
-    const shown = upNextOpen ? ids : ids.slice(0, UP_NEXT_SHOWN);
-    const more = ids.length - shown.length;
-    const btn = (ic, label, fn, disabled = false) => h('button', { class: 'icon-btn upnext-btn', attrs: { type: 'button', 'aria-label': label, disabled }, on: { click: () => { haptic(6); fn(); } } }, icon(ic, 20));
-    const rows = shown.map((id, n) => {
-      const title = byId.get(id).title || 'Untitled';
-      return h('li', { class: 'upnext-row' },
-        h('span', { class: 'upnext-num', text: String(n + 1), attrs: { 'aria-hidden': 'true' } }),
-        h('button', { class: 'upnext-open', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Open ${title}, number ${n + 1} in Up next` }, on: { click: () => cb.onOpen(id) } }, h('span', { class: 'upnext-title', text: title })),
-        btn('up', `Move ${title} up`, () => cb.onUpNextMove?.(id, -1), ids.indexOf(id) === 0),
-        btn('down', `Move ${title} down`, () => cb.onUpNextMove?.(id, 1), ids.indexOf(id) === ids.length - 1),
-        btn('x', `Remove ${title} from Up next`, () => cb.onUpNextRemove?.(id)));
+    const queued = upNext.map((id) => byId.get(id)).filter(Boolean);
+    const last = sortItems(items, 'recent')[0];
+    if (last) cont.append(continueCard(last, queued));
+    else if (queued.length) cont.append(h('div', { class: 'continue is-solo' }, upNextFoot(queued)));
+  }
+
+  /** One button along the foot of the card: a fanned stack of tiles, the next title, how many and how long. */
+  function upNextFoot(queued) {
+    const n = queued.length;
+    const mins = totalMinutes(queued, rate);
+    const time = formatListen(mins);
+    const meta = [n > 1 ? `+${n - 1} more` : '', time ? `about ${time}` : ''].filter(Boolean).join(' \u00b7 ') || kindLabel(queued[0]);
+    const aria = `Up next, ${n} ${n === 1 ? 'item' : 'items'}${time ? `, about ${formatListenLong(mins)}` : ''}. Open the list.`;
+    const fan = h('span', { class: 'fan', attrs: { 'aria-hidden': 'true' } },
+      ...queued.slice(0, 3).map((it, k) => itemTile(it, `fan-tile fan-${k}`, 16)).reverse());
+    return h('button', { class: 'up-foot', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': aria }, on: { click: () => { haptic(6); cb.onOpenQueue?.(); } } },
+      fan,
+      h('span', { class: 'up-foot-text' },
+        h('span', { class: 'label up-foot-label', text: 'Up next' }),
+        h('span', { class: 'up-foot-title', text: queued[0].title || 'Untitled' }),
+        h('span', { class: 'up-foot-meta', text: meta })),
+      h('span', { class: 'up-foot-chev', attrs: { 'aria-hidden': 'true' } }, icon('chevron', 20)));
+  }
+
+  /** The selection bar's Up next button: play next, or add to the end. */
+  function openQueueMenu(anchor) {
+    const ids = [...selected];
+    openPopover({
+      anchor,
+      label: 'Add to Up next',
+      align: 'start',
+      items: [
+        { icon: 'playNext', label: 'Play next', detail: 'Before everything else', onSelect: () => { endSelect(); cb.onQueue(ids, 'next'); } },
+        { icon: 'listEnd', label: 'Add to end', detail: 'After what is already there', onSelect: () => { endSelect(); cb.onQueue(ids, 'end'); } },
+      ],
     });
-    upNextSlot.append(h('section', { class: 'upnext', attrs: { 'aria-label': 'Up next' } },
-      h('p', { class: 'label', text: 'Up next' }),
-      h('ol', { class: 'upnext-list' }, ...rows),
-      more > 0 ? h('button', { class: 'btn-text upnext-more', attrs: { type: 'button' }, text: `and ${more} more`, on: { click: () => { upNextOpen = true; paintUpNext(); } } }) : null,
-      upNextOpen && ids.length > UP_NEXT_SHOWN ? h('button', { class: 'btn-text upnext-more', attrs: { type: 'button' }, text: 'Show fewer', on: { click: () => { upNextOpen = false; paintUpNext(); } } }) : null));
   }
 
   function row(it) {
@@ -460,11 +478,12 @@ export function createLibrary(cb) {
       shelves = { collections, byKey: new Map(records.map((r) => [r.itemKey, r])) };
       paintList();
     },
-    /** The Up next ids, in order. */
-    setUpNext(ids) {
+    /** The Up next ids, in order, and the speech rate the time estimates use. */
+    setUpNext(ids, speechRate = 1) {
       upNext = Array.isArray(ids) ? ids : [];
-      if (upNext.length <= UP_NEXT_SHOWN) upNextOpen = false;
-      paintUpNext();
+      rate = Number(speechRate) > 0 ? Number(speechRate) : 1;
+      mini.setQueue(upNext.length);
+      paintContinue();
     },
     clearSelection() { if (selecting) endSelect(); },
     setMini(s) {

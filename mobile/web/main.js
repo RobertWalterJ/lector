@@ -44,6 +44,9 @@ import { createUpdater } from './lib/updates.js';
 import { createLibrary } from './ui/library.js';
 import { createReader } from './ui/reader.js';
 import { closeTop, hasSheet } from './ui/sheet.js';
+import { closePopover } from './ui/popover.js';
+import { openQueueSheet } from './ui/queue-sheet.js';
+import { createHandoff, HANDOFF_SECONDS } from './ui/handoff.js';
 import { createSettings, openTextView } from './ui/settings.js';
 import { openAddSheet, openPlayBooksNotice, ACCEPT, BOOK_EXTENSIONS } from './ui/add-sheet.js';
 import { openActionList } from './ui/action-list.js';
@@ -171,9 +174,8 @@ const library = createLibrary({
     onClose: () => closeMini(),
   },
   onShelve: (ids) => openShelves(ids),
-  onQueue: (ids) => queueItems(ids),
-  onUpNextMove: (id, delta) => { upNext.move(id, delta); paintUpNext(); },
-  onUpNextRemove: (id) => { upNext.remove(id); paintUpNext(); },
+  onQueue: (ids, where) => queueItems(ids, where),
+  onOpenQueue: () => openQueue(),
   onNewShelf: () => newShelf(),
   onManageShelf: (id) => manageShelf(id),
 });
@@ -251,6 +253,13 @@ const settings = createSettings({
 
 const app = document.getElementById('app');
 app.append(library.el, reader.el, settings.el);
+// The card shown when an item ends and another is queued. It sits in the screen showing now, above its player bar.
+const handoff = createHandoff({
+  host: () => (view === 'reader' ? reader.el : library.el),
+  anchor: () => (view === 'reader'
+    ? reader.el.querySelector('.transport')
+    : (library.el.querySelector('.mini:not([hidden])') ?? library.el.querySelector('.fab'))),
+});
 
 // A hidden file input that the Add sheet, the shortcut and the Quick Settings tile all use.
 const picker = h('input', { class: 'visually-hidden', attrs: { type: 'file', id: 'doc-input', tabindex: '-1', 'aria-hidden': 'true', accept: ACCEPT } });
@@ -299,6 +308,7 @@ function showView(next) {
   reader.el.hidden = next !== 'reader';
   settings.el.hidden = next !== 'settings';
   paintMini();
+  handoff.attach();
 }
 
 async function refreshLibrary() {
@@ -321,50 +331,96 @@ async function refreshLibrary() {
 // ---- Up next ------------------------------------------------------------------------------------
 /** Shows the list in the Library, and tells the native reader whether something follows the open item. */
 function paintUpNext() {
-  library.setUpNext(upNext.list());
+  library.setUpNext(upNext.list(), controller.speed);
+  queueUi?.refresh();
   syncChain();
 }
 function syncChain() {
   controller.setChain?.(Boolean(currentId && upNext.nextAfter(currentId)));
 }
-function queueItems(ids) {
-  let added = 0;
-  for (const id of ids) if (!upNext.has(id)) { upNext.add(id); added++; }
+/** Adds items to the front ("Play next") or the end of Up next. Returns how many were added. */
+function queueItems(ids, where = 'end') {
+  const fresh = ids.filter((id) => !upNext.has(id));
+  const moved = where === 'next' ? ids.filter((id) => upNext.has(id)) : [];
+  const list = [...fresh, ...moved];
+  if (!list.length) return toast('Already in Up next.');
+  if (where === 'next') upNext.insertManyNext(list);
+  else for (const id of fresh) upNext.addEnd(id);
   paintUpNext();
-  toast(!added ? 'Already in Up next.' : added === 1 ? 'Added to Up next.' : `Added ${added} items to Up next.`);
+  toast(list.length === 1 ? 'Added to Up next.' : `Added ${list.length} items to Up next.`, { label: 'View', onAction: () => openQueue() });
 }
 function toggleQueued(id) {
-  if (upNext.has(id)) {
-    upNext.remove(id);
-    paintUpNext();
-    toast('Removed from Up next.');
-  } else queueItems([id]);
+  if (upNext.has(id)) removeQueued(id);
+  else queueItems([id], 'end');
 }
-let upNextTimer = 0;
+/** Takes one item out of Up next. Undo puts it back in its place. */
+function removeQueued(id) {
+  const at = upNext.list().indexOf(id);
+  if (at < 0) return;
+  upNext.remove(id);
+  paintUpNext();
+  toast('Removed from Up next.', { label: 'Undo', onAction: () => { upNext.insertAt(id, at); paintUpNext(); } });
+}
+function clearQueue() {
+  const before = upNext.list();
+  if (!before.length) return;
+  upNext.set([]);
+  paintUpNext();
+  toast('Up next cleared.', { label: 'Undo', onAction: () => { upNext.set(before); paintUpNext(); } });
+}
+
+let queueUi = null;
+/** The Up next sheet: what is reading now, then the list to drag, swipe and tap. */
+function openQueue() {
+  if (queueUi) return;
+  const byId = () => new Map(libraryItems.map((i) => [i.id, i]));
+  const ui = openQueueSheet({
+    snapshot: () => {
+      const m = byId();
+      const now = currentId ? m.get(currentId) ?? (currentItem ? { id: currentId, ...currentItem } : null) : null;
+      return {
+        rows: upNext.list().map((id) => m.get(id)).filter(Boolean),
+        now: now && controller.doc ? now : null,
+        playing: controller.state === STATES.PLAYING || controller.state === STATES.PREPARING,
+        rate: controller.speed,
+      };
+    },
+    onPlay: (id) => { ui.close(); playQueued(id); },
+    onShowNow: () => { ui.close(); showReader(); },
+    onReorder: (from, to) => { upNext.reorder(from, to); library.setUpNext(upNext.list(), controller.speed); },
+    onRemove: (id) => removeQueued(id),
+    onClear: () => clearQueue(),
+    onClose: () => { queueUi = null; },
+  });
+  queueUi = ui;
+}
+/** Reads an item now. It leaves the list; whatever was playing is not added back. */
+function playQueued(id) {
+  handoff.hide(true);
+  const item = libraryItems.find((i) => i.id === id);
+  upNext.remove(id);
+  paintUpNext();
+  // The open item queued again is read once more, from the top.
+  openRecent(id, { fromStart: id === currentId || (item?.progress ?? 0) >= 0.99 });
+}
+
 /**
  * A document has finished: read the next item in Up next, if there is one. The finished item leaves the
- * list. With "Play Up next automatically" on, a toast says what is coming and can be cancelled; it starts
- * at once when the screen is off (nobody is looking, and timers there are slow). Off, the toast offers Play.
+ * list. A card slides up with the next title and a play button in a five second ring; Cancel keeps the
+ * list. It starts at once when the screen is off (nobody is looking, and timers there are slow). With
+ * "Play Up next automatically" off, the card has no ring and waits for a tap.
  */
 function advanceUpNext(finishedId) {
-  clearTimeout(upNextTimer);
+  handoff.hide(true);
   if (!finishedId) return;
   const nextId = upNext.nextAfter(finishedId);
   upNext.remove(finishedId);
   paintUpNext();
   if (!nextId) return;
-  const title = libraryItems.find((i) => i.id === nextId)?.title || 'next item';
-  // An item already read to the end starts again from the top rather than at its last sentence.
-  const nextItem = libraryItems.find((i) => i.id === nextId);
-  const fromStart = (nextItem?.progress ?? 0) >= 0.99;
-  const go = () => { if (currentId === finishedId) openRecent(nextId, { fromStart }); };
-  if (prefs.upNextAuto === false) {
-    toast(`Up next: ${title}`, { label: 'Play', onAction: go, ms: 8000 });
-    return;
-  }
-  let cancelled = false;
-  toast(`Up next: ${title}`, { label: 'Cancel', onAction: () => { cancelled = true; clearTimeout(upNextTimer); }, ms: 5000 });
-  upNextTimer = setTimeout(() => { if (!cancelled) go(); }, document.hidden ? 0 : 5000);
+  const nextItem = libraryItems.find((i) => i.id === nextId) ?? { id: nextId, title: 'Next item' };
+  const go = () => { if (currentId === finishedId) playQueued(nextId); };
+  if (document.hidden && prefs.upNextAuto !== false) return go();
+  handoff.show({ item: nextItem, seconds: prefs.upNextAuto === false ? 0 : HANDOFF_SECONDS, onStart: go });
 }
 
 /** Keeps the launcher's long-press shortcuts pointing at the two latest items. Native only. */
@@ -449,6 +505,8 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   clearSleep();
   keepAlive = false;
   currentId = id;
+  handoff.hide(true);
+  if (id && upNext.has(id)) { upNext.remove(id); paintUpNext(); } // an item leaves Up next when it starts
   syncChain();
   currentItem = { kind, url, title, source, notes: docNotes, cover, pdf, author, book };
   bookWhere = null;
@@ -499,7 +557,7 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
 
 async function openRecent(id, { fromStart = false } = {}) {
   // The item that is already open (reading behind the Library) just comes back.
-  if (id === currentId && controller.doc) return showReader();
+  if (id === currentId && controller.doc && !fromStart) return showReader();
   const item = await history.get(id).catch(() => null);
   if (!item || !item.blocks) return refreshLibrary();
   startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: fromStart ? 0 : (item.position ?? 0), cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined, pdf: item.pdf ?? null, view: item.view, author: item.author ?? '', book: item.book ?? null });
@@ -1655,7 +1713,13 @@ function openOverflow() {
       { icon: 'bookmark', label: 'Add bookmark', onSelect: () => addBookmark() },
       { icon: 'share', label: 'Share a passage', detail: 'A card, an audio clip, a video, or the text with its source.', onSelect: () => openShare(controller.index) },
       currentId ? { icon: 'shelf', label: 'Shelves and status', onSelect: () => openShelves([currentId]) } : null,
-      currentId ? { icon: 'queue', label: upNext.has(currentId) ? 'Remove from Up next' : 'Add to Up next', onSelect: () => toggleQueued(currentId) } : null,
+      ...(currentId ? [
+        { icon: 'playNext', label: 'Play next', detail: 'Reads this again right after it ends.', onSelect: () => queueItems([currentId], 'next') },
+        upNext.has(currentId)
+          ? { icon: 'x', label: 'Remove from Up next', onSelect: () => removeQueued(currentId) }
+          : { icon: 'listEnd', label: 'Add to end of Up next', onSelect: () => queueItems([currentId], 'end') },
+      ] : []),
+      { icon: 'queue', label: 'Show Up next', onSelect: () => openQueue() },
       exporter.supported ? { icon: 'voice', label: 'Export as audiobook', detail: 'One audio file, with chapters.', onSelect: () => exportAudiobook() } : null,
       controller.kind === 'native' ? { icon: 'voice', label: 'Voice', onSelect: () => openVoices() } : null,
       { icon: 'timer', label: 'Sleep timer', detail: sleep ? (sleep.section !== undefined ? 'Pauses at the end of the section.' : 'Running.') : 'Off', onSelect: () => openSleep() },
@@ -2048,6 +2112,7 @@ async function takeShared() {
 
 /** Android back: sheets, then settings, focus mode, the reader, the Library's own states, then exit. */
 function goBack() {
+  if (closePopover()) return;
   if (closeTop()) return;
   if (view === 'settings') return closeSettings();
   if (view === 'reader') {
