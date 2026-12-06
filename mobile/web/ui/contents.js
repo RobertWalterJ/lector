@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Contents panel: the headings of the document (chapters in an EPUB, headings in a PDF, with page
-// numbers when the blocks carry them). The one being read is marked. Tap to jump.
+// Contents panel: the PDF's own bookmarks when it has them, otherwise the headings found in the
+// text (chapters in an EPUB, headings in a PDF), with page numbers when they are known. The one
+// being read is marked. Tap to jump. A long list gets a search box.
 import { h } from '../../../src/shared/dom.js';
+import { contentsEntries, currentEntry } from '../lib/page-map.js';
 import { openSheet } from './sheet.js';
 
 /** Index of the heading containing sentence `index`, or -1. */
@@ -11,35 +13,53 @@ export function currentHeading(headings, index) {
   return at;
 }
 
-/** @param {{doc: object, index: number, onJump: (sentenceIndex: number) => void}} o */
-export function openContents({ doc, index, onJump }) {
-  const heads = doc.headings.filter((x) => x.text && x.sentenceIndex !== undefined);
+const SEARCH_FROM = 12;
+
+/** @param {{doc: object, index: number, onJump: (sentenceIndex: number) => void, pageMap?: object}} o */
+export function openContents({ doc, index, onJump, pageMap }) {
+  const entries = contentsEntries(doc, pageMap);
   return openSheet({
     title: 'Contents',
     build(body, api) {
-      if (!heads.length) {
+      if (!entries.length) {
         body.append(h('p', { class: 'sheet-text', text: 'This text has no headings to jump between. Drag the bar under the text to move around.' }));
         return;
       }
-      const base = Math.min(...heads.map((x) => x.level || 1));
-      const now = currentHeading(heads, index);
+      const base = Math.min(...entries.map((x) => x.level || 1));
+      const now = currentEntry(entries, index);
       const list = h('ul', { class: 'toc' });
+      const empty = h('p', { class: 'toc-empty', attrs: { hidden: true }, text: 'No headings match.' });
       let nowEl = null;
-      heads.forEach((hd, i) => {
-        const page = doc.blocks[hd.blockIndex]?.page;
-        const depth = Math.min(3, Math.max(0, (hd.level || 1) - base));
+      const rows = entries.map((e, i) => {
+        const depth = Math.min(3, Math.max(0, (e.level || 1) - base));
         const btn = h('button', {
           class: `toc-row depth-${depth}${i === now ? ' is-now' : ''}`,
           attrs: { type: 'button', ...(i === now ? { 'aria-current': 'true' } : {}) },
-          on: { click: () => { api.close(); onJump(hd.sentenceIndex); } },
+          on: { click: () => { api.close(); onJump(e.sentenceIndex, e); } },
         },
-        h('span', { class: 'toc-text', text: hd.text }),
-        page ? h('span', { class: 'toc-page', text: `p. ${page}` }) : null,
+        h('span', { class: 'toc-text', text: e.text }),
+        e.page ? h('span', { class: 'toc-page', text: `p. ${e.page}` }) : null,
         i === now ? h('span', { class: 'toc-now', text: 'Reading' }) : null);
         if (i === now) nowEl = btn;
-        list.append(h('li', {}, btn));
+        const li = h('li', {}, btn);
+        list.append(li);
+        return { li, key: e.text.toLowerCase() };
       });
-      body.append(list);
+      if (entries.length > SEARCH_FROM) {
+        const input = h('input', { class: 'search-field boxed toc-search', attrs: { type: 'search', placeholder: 'Find a heading', 'aria-label': 'Find a heading', enterkeyhint: 'search', autocomplete: 'off', spellcheck: 'false' } });
+        input.addEventListener('input', () => {
+          const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+          let shown = 0;
+          for (const r of rows) {
+            const ok = words.every((w) => r.key.includes(w));
+            r.li.hidden = !ok;
+            if (ok) shown++;
+          }
+          empty.hidden = shown > 0;
+        });
+        body.append(input);
+      }
+      body.append(list, empty);
       requestAnimationFrame(() => nowEl?.scrollIntoView({ block: 'center' }));
     },
   });

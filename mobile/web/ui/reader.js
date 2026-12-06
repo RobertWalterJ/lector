@@ -6,12 +6,15 @@ import { applyReadingStyle } from '../../../src/reader/reading-surface.js';
 import { icon } from './icons.js';
 import { haptic } from './controls.js';
 import { createScrubber } from './scrubber.js';
+import { createPageView } from './page-view.js';
 import { wordSpacingFor } from '../lib/prefs.js';
 
 /**
  * @param {{onBack: () => void, onQuick: () => void, onMore: () => void, onPlay: () => void, onPrev: () => void, onNext: () => void,
  *          onSpeed: () => void, onSleep: () => void, onReturn: () => void, onRetry: () => void,
- *          onSeek: (i: number) => void, previewFor: (i: number) => string}} cb
+ *          onSeek: (i: number) => void, previewFor: (i: number) => string,
+ *          onPrevSection: () => void, onNextSection: () => void,
+ *          onPageTap: (blockIndex: number, offset: number) => void, onPageBlank: () => void, onPageAway: (away: boolean) => void}} cb
  */
 export function createReader(cb) {
   const source = h('div', { class: 'reader-source' });
@@ -23,7 +26,8 @@ export function createReader(cb) {
   const reading = h('div', { class: 'reading', attrs: { tabindex: '-1', role: 'document', 'aria-label': 'Article text' } });
   const state = h('div', { class: 'reader-state', attrs: { hidden: true } });
   const returnPill = h('button', { class: 'pill-return', attrs: { type: 'button', hidden: true }, on: { click: () => cb.onReturn() } }, icon('down', 18), h('span', { text: 'Back to where I was' }));
-  const area = h('div', { class: 'reading-area' }, reading, state, returnPill);
+  const pages = createPageView({ onTap: (b, o) => cb.onPageTap(b, o), onBlank: () => cb.onPageBlank(), onAway: (a) => cb.onPageAway(a) });
+  const area = h('div', { class: 'reading-area' }, reading, pages.el, state, returnPill);
   // One quiet line above the text, e.g. what was set aside from a PDF. Dismissible.
   const noticeText = h('p', { class: 'notice-text' });
   const notice = h('div', { class: 'reader-notice', attrs: { hidden: true } },
@@ -32,8 +36,27 @@ export function createReader(cb) {
   );
 
   const info = h('div', { class: 'transport-info', attrs: { 'aria-live': 'off' } });
-  const prevBtn = h('button', { class: 'icon-btn transport-skip', attrs: { type: 'button', 'aria-label': 'Previous sentence' }, on: { click: () => cb.onPrev() } }, icon('prev', 26));
-  const nextBtn = h('button', { class: 'icon-btn transport-skip', attrs: { type: 'button', 'aria-label': 'Next sentence' }, on: { click: () => cb.onNext() } }, icon('next', 26));
+  // Tap for a sentence, press and hold for a section.
+  const skipButton = (label, longLabel, tap, hold) => {
+    let timer = 0;
+    let held = false;
+    const btn = h('button', { class: 'icon-btn transport-skip', attrs: { type: 'button', 'aria-label': label, 'aria-description': longLabel } }, icon(label.startsWith('Previous') ? 'prev' : 'next', 26));
+    const stop = () => clearTimeout(timer);
+    btn.addEventListener('pointerdown', () => {
+      held = false;
+      clearTimeout(timer);
+      timer = setTimeout(() => { held = true; haptic(12); hold(); }, 500);
+    });
+    for (const t of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(t, stop);
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    btn.addEventListener('click', () => {
+      if (held) { held = false; return; }
+      tap();
+    });
+    return btn;
+  };
+  const prevBtn = skipButton('Previous sentence', 'Press and hold for the previous section.', () => cb.onPrev(), () => cb.onPrevSection());
+  const nextBtn = skipButton('Next sentence', 'Press and hold for the next section.', () => cb.onNext(), () => cb.onNextSection());
   const playBtn = h('button', { class: 'play-btn', attrs: { type: 'button', 'aria-label': 'Play' }, on: { click: () => { haptic(6); cb.onPlay(); } } });
   const speedBtn = h('button', { class: 'chip speed-chip', attrs: { type: 'button' }, on: { click: () => { haptic(4); cb.onSpeed(); } } });
   const sleepLabel = h('span', { class: 'sleep-label' });
@@ -71,6 +94,18 @@ export function createReader(cb) {
   return {
     el,
     reading,
+    pages,
+    /** 'text' shows the reading text; 'pages' shows the PDF pages. */
+    setMode(mode) {
+      const on = mode === 'pages';
+      reading.hidden = on;
+      pages.el.hidden = !on;
+      area.classList.toggle('is-pages', on);
+      el.dataset.view = on ? 'pages' : 'text';
+      if (on) pages.show();
+    },
+    get mode() { return el.dataset.view === 'pages' ? 'pages' : 'text'; },
+    setTicks: (list) => scrubber.setTicks(list),
     focusBack: () => backBtn.focus(),
     applyPrefs(prefs) {
       applyReadingStyle(el, prefs);

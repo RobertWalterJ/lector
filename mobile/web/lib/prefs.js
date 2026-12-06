@@ -18,6 +18,7 @@ export const EXTRA_DEFAULTS = Object.freeze({
   academicPdf: true,
   keepThirtyDays: true,
   librarySort: 'recent',
+  pdfView: 'text',
 });
 
 /** Android starts brighter than the extension: white page, slightly larger text. */
@@ -34,6 +35,7 @@ export function sanitizeExtras(input) {
     academicPdf: bool(p.academicPdf, d.academicPdf),
     keepThirtyDays: bool(p.keepThirtyDays, d.keepThirtyDays),
     librarySort: p.librarySort === 'title' ? 'title' : 'recent',
+    pdfView: p.pdfView === 'pages' ? 'pages' : 'text',
   };
 }
 

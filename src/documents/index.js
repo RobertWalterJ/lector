@@ -80,7 +80,13 @@ export function finishBlocks(blocks) {
       break;
     }
     chars += text.length;
-    out.push(b.level ? { id: out.length, type: b.type, text, level: b.level } : { id: out.length, type: b.type, text });
+    const nb = b.level ? { id: out.length, type: b.type, text, level: b.level } : { id: out.length, type: b.type, text };
+    if (b.page) nb.page = b.page;
+    if (b.rects?.length) {
+      const rects = b.rects.filter((r) => r.start < text.length).map((r) => (r.end > text.length ? { ...r, end: text.length } : r));
+      if (rects.length) nb.rects = rects;
+    }
+    out.push(nb);
   }
   return { blocks: out, truncated };
 }
@@ -135,6 +141,8 @@ export async function openDocument(bytes, { name = '', mime = '', onProgress, re
   if (result.setAside) out.setAside = result.setAside;
   if (result.scanPages) out.scanPages = result.scanPages;
   if (result.pages) out.pages = result.pages;
+  if (result.pageSizes) out.pageSizes = result.pageSizes;
+  if (result.outline) out.outline = result.outline;
   if (fin.truncated || result.truncated) out.truncated = true;
   return out;
 }

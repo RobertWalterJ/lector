@@ -11,6 +11,7 @@ import { openDocument, sniffBytes, sniffName, finishBlocks, blocksFromLines, Doc
 import { readPdf } from '../src/documents/pdf.js';
 import { pdfToBlocks, READ_TABLES } from '../src/documents/pdf-blocks.js';
 import { tableLines } from '../src/documents/tables.js';
+import { mapOutline } from '../src/documents/pdf-text.js';
 import { layout } from '../src/documents/pdf-layout.js';
 import { LIMITS } from '../src/constants.js';
 import { makePdf, column, furniture, sentence, wrap } from './fixtures/make-pdf.js';
@@ -306,7 +307,7 @@ describe('layout rules (pure)', () => {
     expect(r.blocks.map((b) => b.type)).toEqual(['heading', 'paragraph', 'paragraph', 'paragraph', 'tableRow']); // the table is read now
     expect(r.blocks[3].text).toBe('Table, 1 row.');
     expect(r.blocks[0].level).toBe(2);
-    expect(r.setAside).toEqual({ references: 2, footnotes: 1, tables: 0, figures: 1, captions: 1, other: 4 });
+    expect(r.setAside).toEqual({ references: 2, footnotes: 1, tables: 0, figures: 1, captions: 1, other: 4, unreadable: 0 });
   });
 });
 
@@ -331,6 +332,159 @@ function epub({ spine = ['c2', 'c1'], encryption = '', extra = {} } = {}) {
   return zipSync(files);
 }
 const enc = (algo) => `<?xml version="1.0"?><encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="${algo}"/><enc:CipherData><enc:CipherReference URI="OEBPS/text/one.xhtml"/></enc:CipherData></enc:EncryptedData></encryption>`;
+
+// ---- PDF extraction quality: unmapped glyphs, letter-spacing, split headings, geometry -------
+const item = (s, x, y, size = 10, extra = {}) => ({ s, x, y, w: s.length * size * 0.5, size, font: 'Body', ...extra });
+const bodyLines = (n, y0 = 600) => Array.from({ length: n }, (_, k) => item(`This sentence number ${k} carries on across the whole page width today`, 54, y0 - k * 12, 10));
+const page = (items, n = 1) => ({ n, W: 612, H: 792, items, images: [] });
+const read = (pages) => pdfToBlocks(layout(pages), { fileName: 'x.pdf' });
+
+describe('glyphs with no Unicode mapping', () => {
+  it('strips control, replacement and private-use characters', () => {
+    const r = read([page([item('Plain\u0080 text� here and more words follow', 54, 700), ...bodyLines(5)])]);
+    expect(r.blocks.map((b) => b.text).join(' ')).toContain('Plain text here and more words follow');
+    expect(r.setAside.unreadable).toBe(0);
+  });
+  it('drops a line that lost over a quarter of its characters and counts it', () => {
+    const r = read([page([item('IMFG P\u0080\u0082\u0083\u0084 \u0085\u0086', 54, 740, 10, { font: 'SmallCaps' }), ...bodyLines(6)])]);
+    expect(r.setAside.unreadable).toBe(1);
+    expect(r.blocks.map((b) => b.text).join(' ')).not.toMatch(/IMFG/);
+  });
+  it('drops a line made only of unmapped glyphs', () => {
+    const r = read([page([item('\u0080\u0081\u0082\u0083', 54, 740, 10), ...bodyLines(6)])]);
+    expect(r.setAside.unreadable).toBe(1);
+  });
+  it('reads a PDF whose bytes are control characters without showing them', async () => {
+    const bytes = makePdf([[{ x: 72, y: 700, size: 10, text: 'Hello \x81\x8d\x8f\x90\x9d world' }, ...column([para('Body', 1), para('More', 2), para('Third', 3)], 72, 650, { max: 84 }).items]]);
+    const r = await open(bytes, { name: 'g.pdf' });
+    for (const b of r.blocks) expect(b.text).not.toMatch(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F�-]/);
+  });
+});
+
+describe('letter-spaced text', () => {
+  it('joins the letters of each item and keeps item boundaries as word breaks', () => {
+    const head = [item('I M F G', 54, 760, 8), item('P a p e r s', 100, 760, 8), item('o n', 150, 760, 8), item('M u n i c i p a l', 170, 760, 8)];
+    const r = read([page([...head, ...bodyLines(6)])]);
+    expect(r.blocks.map((b) => b.text).join('|')).toContain('IMFG Papers on Municipal');
+  });
+  it('treats separate items as separate words', async () => {
+    const bytes = makePdf([[{ x: 72, y: 700, size: 10, text: 'S p a c e d' }, { x: 130, y: 700, size: 10, text: 'O u t' }, { x: 160, y: 700, size: 10, text: 't e x t' }, ...column([para('Body', 1), para('More', 2)], 72, 650, { max: 84 }).items]]);
+    const r = await open(bytes, { name: 'ls.pdf' });
+    expect(r.blocks.map((b) => b.text)).toContain('Spaced Out text');
+  });
+  it('leaves ordinary short words and initials alone', () => {
+    const r = read([page([item('A B', 54, 700), ...bodyLines(5)])]);
+    expect(r.blocks.map((b) => b.text).join(' ')).toContain('A B');
+  });
+});
+
+describe('multi-line headings and bylines', () => {
+  const title = (lines, y0 = 700, size = 24) => lines.map((t, k) => item(t, 54, y0 - k * 28, size, { font: 'Title' }));
+  it('merges title lines into one heading', () => {
+    const r = read([page([...title(['The Fallacy of the “Creatures', 'of the Provinces” Doctrine:', 'Recognizing and Protecting']), ...bodyLines(8, 560)])]);
+    const heads = r.blocks.filter((b) => b.type === 'heading');
+    expect(heads).toHaveLength(1);
+    expect(heads[0].text).toBe('The Fallacy of the “Creatures of the Provinces” Doctrine: Recognizing and Protecting');
+    expect(heads[0].rects).toHaveLength(3);
+  });
+  it('does not merge a heading that ends a sentence, or ones far apart', () => {
+    const r = read([page([item('Is this the title?', 54, 700, 24, { font: 'Title' }), item('Next heading follows', 54, 672, 24, { font: 'Title' }), item('Far away heading', 54, 560, 24, { font: 'Title' }), ...bodyLines(8, 480)])]);
+    expect(r.blocks.filter((b) => b.type === 'heading').map((b) => b.text)).toEqual(['Is this the title?', 'Next heading follows', 'Far away heading']);
+  });
+  it('keeps a "By" byline as a paragraph with the author', () => {
+    const r = read([page([...title(['A Short Title'], 700, 24), item('By', 54, 660, 16, { font: 'By' }), item('Kristin R. Good', 54, 640, 16, { font: 'By' }), ...bodyLines(8, 560)])]);
+    expect(r.blocks.filter((b) => b.type === 'heading').map((b) => b.text)).toEqual(['A Short Title']);
+    expect(r.blocks.find((b) => /Kristin/.test(b.text))).toMatchObject({ type: 'paragraph', text: 'By Kristin R. Good' });
+  });
+});
+
+describe('headings at body size', () => {
+  const lines = (specs, y0 = 700) => specs.map((sp, k) => item(sp[0], 54, y0 - k * 14, 10, sp[1] ?? {}));
+  it('reads a short bold line standing alone as a heading, below larger sizes', () => {
+    const r = read([page([
+      item('Big Title', 54, 740, 20, { font: 'T', bold: true }),
+      ...lines([['Abstract', { font: 'B', bold: true }], ...bodyLines(4, 0).map((b) => [b.s])], 700).slice(0, 5),
+    ])]);
+    const heads = r.blocks.filter((b) => b.type === 'heading');
+    expect(heads.map((b) => b.text)).toEqual(['Big Title', 'Abstract']);
+    expect(heads[1].level).toBeGreaterThan(heads[0].level);
+  });
+  it('does not make an inline bold lead-in a heading', () => {
+    const text = [item('Keywords:', 54, 700, 10, { font: 'B', bold: true, w: 45 }), item('municipal governance, federalism, constitution, Canada', 102, 700, 10)];
+    const r = read([page([...text, ...bodyLines(6, 680)])]);
+    expect(r.blocks.some((b) => b.type === 'heading')).toBe(false);
+  });
+  it('reads numbered section labels as headings whose depth follows the numbering', () => {
+    const r = read([page([
+      item('Intro text that sets the scene for the paper in a full line of text.', 54, 720, 10),
+      item('2. Method', 54, 690, 10), item('Body under the method heading runs on for a long full line of text here.', 54, 676, 10),
+      item('2.1 Sampling', 54, 646, 10), item('Body under sampling runs on for a long full line of text right here too.', 54, 632, 10),
+      item('Part II', 54, 602, 10), item('Body under part two runs on for a long full line of text right here too.', 54, 588, 10),
+    ])]);
+    const heads = r.blocks.filter((b) => b.type === 'heading');
+    expect(heads.map((b) => b.text)).toEqual(['2. Method', '2.1 Sampling', 'Part II']);
+    expect(heads[1].level).toBe(heads[0].level + 1);
+  });
+});
+
+describe('line geometry for a page view', () => {
+  it('gives each block rects whose offsets slice out their lines, and the page sizes', async () => {
+    const lines = ['First line of the paragraph runs on', 'second line of the paragraph runs on', 'third and last line ends here.'];
+    const bytes = makePdf([[...lines.map((t, k) => ({ x: 72, y: 450 - k * 12, size: 10, text: t })), { x: 72, y: 350, size: 10, text: 'Other paragraph.' }, ...column([para('Pad', 1)], 72, 300, { max: 60 }).items]], { W: 400, H: 500 });
+    const r = await open(bytes, { name: 'g.pdf' });
+    expect(r.pageSizes).toEqual([{ w: 400, h: 500 }]);
+    const b = r.blocks[0];
+    expect(b.rects).toHaveLength(3);
+    b.rects.forEach((q, k) => expect(b.text.slice(q.start, q.end)).toBe(lines[k]));
+    expect(b.rects[0]).toMatchObject({ page: 1, x: 72 });
+    expect(b.rects[0].y).toBeLessThan(b.rects[1].y);
+  });
+  it('converts bottom-left PDF coordinates to top-left', async () => {
+    const bytes = makePdf([[{ x: 72, y: 100, size: 10, text: 'Low on the page' }, { x: 72, y: 400, size: 10, text: 'High on the page' }, ...column([para('Pad', 1)], 72, 300, { max: 60 }).items]], { W: 400, H: 500 });
+    const r = await open(bytes, { name: 'g.pdf' });
+    const high = r.blocks.flatMap((b) => b.rects).find((q) => q.y < 200);
+    const low = r.blocks.flatMap((b) => b.rects).find((q) => q.y > 300);
+    expect(high.y).toBeCloseTo(500 - 400 - 8.5, 0);
+    expect(low.y).toBeCloseTo(500 - 100 - 8.5, 0);
+  });
+  it('keeps offsets exact across hyphenated line breaks and merged headings', () => {
+    const r = read([page([item('A long para-', 54, 700), item('graph continues here.', 54, 688), ...bodyLines(4, 650)])]);
+    const b = r.blocks[0];
+    expect(b.text.startsWith('A long paragraph continues here.')).toBe(true);
+    expect(b.text.slice(b.rects[0].start, b.rects[0].end)).toBe('A long para');
+    expect(b.text.slice(b.rects[1].start, b.rects[1].end)).toBe('graph continues here.');
+  });
+  it('carries each table row rect on its row block', async () => {
+    const rows = [['Ward', 'Seats', 'Votes'], ['One', '3', '120'], ['Two', '4', '99'], ['Three', '5', '210'], ['Four', '6', '75']];
+    const items = rows.flatMap((r, k) => r.map((c, i) => ({ x: 72 + i * 120, y: 600 - k * 14, size: 10, text: c })));
+    const r = await open(makePdf([[...items, ...column([para('Lead', 1), para('Second', 2)], 72, 700, { max: 84 }).items]]), { name: 't.pdf' });
+    const trs = r.blocks.filter((b) => b.type === 'tableRow');
+    expect(trs.length).toBeGreaterThan(0);
+    for (const t of trs) expect(t.rects).toEqual([expect.objectContaining({ page: 1, start: 0, end: t.text.length })]);
+  });
+});
+
+describe('the PDF outline', () => {
+  it('returns bookmarks with page numbers and levels', async () => {
+    const body = (n) => [...column([para(`Page${n}`, n)], 72, 700, { max: 84 }).items];
+    const make = () => makePdf([body(1), body(2), body(3)], { outline: [{ title: 'Introduction', page: 1 }, { title: 'Method', page: 2, children: [{ title: 'Sampling', page: 3 }] }] });
+    const bytes = make();
+    const raw = await readPdf(make(), { getDocument, OPS });
+    expect(raw.outline).toEqual([{ title: 'Introduction', page: 1, level: 1 }, { title: 'Method', page: 2, level: 1 }, { title: 'Sampling', page: 3, level: 2 }]);
+    const r = await open(bytes, { name: 'o.pdf' });
+    expect(r.outline).toHaveLength(3);
+  });
+  it('has no outline field when the PDF has none', async () => {
+    const r = await open(oneColumnPdf(), { name: 'x.pdf' });
+    expect(r.outline).toBeUndefined();
+  });
+  it('maps nested items, skips unresolved ones and caps the depth', async () => {
+    const raw = [{ title: ' A\u0080 ', dest: 'a', items: [{ title: 'A1', dest: 'b', items: [] }, { title: 'Lost', dest: 'zz' }] }, { title: '', dest: 'a' }];
+    const pages = { a: 4, b: 5 };
+    const out = await mapOutline(raw, async (d) => pages[d] ?? null);
+    expect(out).toEqual([{ title: 'A', page: 4, level: 1 }, { title: 'A1', page: 5, level: 2 }]);
+  });
+});
 
 describe('EPUB', () => {
   it('follows the spine order, skips the nav document, renumbers ids', async () => {

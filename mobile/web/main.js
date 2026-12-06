@@ -25,6 +25,8 @@ import { createHistory, progressOf } from './lib/history.js';
 import { recentShortcuts, trimLabel } from './lib/shortcuts.js';
 import { effectivePrefs, loadPrefs, updatePrefs } from './lib/prefs.js';
 import { createDocCache } from './lib/doc-cache.js';
+import { createFileStore } from './lib/file-store.js';
+import { buildPageMap, sectionJump, sectionStarts } from './lib/page-map.js';
 import { createNotes } from './lib/notes.js';
 import { exportBackup, importBackup } from './lib/backup.js';
 import { academicRules } from './lib/academic.js';
@@ -39,6 +41,7 @@ import { createSettings, openTextView } from './ui/settings.js';
 import { openAddSheet, openPlayBooksNotice, ACCEPT } from './ui/add-sheet.js';
 import { openActionList } from './ui/action-list.js';
 import { openContents, currentHeading } from './ui/contents.js';
+import { openGoToPage } from './ui/goto-sheet.js';
 import { openSearchSheet } from './ui/search-sheet.js';
 import { openNotesSheet, openNoteEditor } from './ui/notes-sheet.js';
 import { openQuickSheet } from './ui/quick-sheet.js';
@@ -88,6 +91,7 @@ const history = createHistory();
 history.setMaxAge(prefs.keepThirtyDays ? 30 : Infinity);
 const notes = createNotes();
 const docCache = createDocCache();
+const fileStore = createFileStore(); // the original PDFs, for Pages view
 const books = createGoogleBooks({ auth: GoogleAuth, http: CapacitorHttp });
 const engine = new NativeTtsEngine(TextToSpeech);
 const controller = new PlaybackController(engine);
@@ -105,6 +109,8 @@ let retryFn = null;
 let academic = false;
 let keepAlive = false; // reading continues behind the Library (mini player)
 let booksConnected = false;
+let pageMap = buildPageMap(null); // which page each sentence is on (PDFs only)
+let pagesFor = null; // the library item whose PDF the page view holds
 
 const rebuildRules = () => loadRules(prefs, academic).then((r) => controller.setRules(r));
 rebuildRules();
@@ -156,17 +162,28 @@ const reader = createReader({
     if (finished) finished = false;
     controller.togglePlayPause();
   },
-  onPrev: () => controller.previous(),
-  onNext: () => controller.next(),
+  onPrev: () => { controller.previous(); sectionTip(); },
+  onNext: () => { controller.next(); sectionTip(); },
+  onPrevSection: () => jumpSection(-1),
+  onNextSection: () => jumpSection(1),
+  onPageTap: (blockIndex, offset) => {
+    const doc = controller.doc;
+    const i = doc ? sentenceAt(doc, blockIndex, offset) : -1;
+    if (i < 0) return;
+    controller.jumpTo(i);
+    if (controller.state !== STATES.PLAYING && controller.state !== STATES.PREPARING) controller.play({ fromGesture: true });
+  },
+  onPageBlank: () => reader.setFocus(!reader.focus),
+  onPageAway: (away) => reader.setAway(away),
   onSpeed: () => {
     const at = SPEED.PRESETS.reduce((best, v, i) => (Math.abs(v - controller.speed) < Math.abs(SPEED.PRESETS[best] - controller.speed) ? i : best), 0);
     setSpeed(SPEED.PRESETS[(at + 1) % SPEED.PRESETS.length]);
   },
   onSleep: () => openSleep(),
-  onReturn: () => surface.returnToCurrent(),
+  onReturn: () => (reader.mode === 'pages' ? reader.pages.returnToCurrent() : surface.returnToCurrent()),
   onRetry: () => retryFn?.(),
   onSeek: (i) => goTo(i),
-  previewFor: (i) => headingFor(i),
+  previewFor: (i) => whereIs(i),
 });
 
 const surface = new ReadingSurface(reader.reading);
@@ -215,6 +232,7 @@ function applyAllPrefs() {
   const p = shownPrefs();
   surface.applyPrefs(p);
   reader.applyPrefs(p);
+  reader.pages.setNight(p.background === 'night');
   // The shared surface sets spacing from its multiplier; the phone's own letter spacing (em) wins.
   for (const k of ['--read-ls', '--read-ws']) reader.reading.style.setProperty(k, reader.el.style.getPropertyValue(k));
 }
@@ -287,6 +305,8 @@ function showHome() {
   }
   retryFn = null;
   reader.setStatus(null);
+  reader.pages.close(); // page images go back to the phone while the Library is showing
+  pagesFor = null;
   showView('library');
   refreshLibrary();
 }
@@ -295,6 +315,10 @@ function showReader() {
   if (!currentId) return;
   showView('reader');
   requestAnimationFrame(() => controller.doc && surface.setSentence(controller.doc.sentences[controller.index]));
+  // Leaving the reader gave the page images back to the phone; bring them back.
+  if (reader.mode === 'pages' && !reader.pages.isOpen) {
+    setReadMode('pages', { persist: false }).then((ok) => { if (!ok) setReadMode('text', { persist: false }); });
+  }
 }
 
 function closeMini() {
@@ -318,12 +342,12 @@ function paintMini() {
 }
 
 // ---- reading ----------------------------------------------------------------------------------
-async function startReading({ id, kind, url = '', title, source, blocks, notes: docNotes = null, position = 0, autoplay = true, cover = '', origin = '', academic: wantAcademic, token = ++openToken }) {
+async function startReading({ id, kind, url = '', title, source, blocks, notes: docNotes = null, position = 0, autoplay = true, cover = '', origin = '', academic: wantAcademic, pdf = null, view, token = ++openToken }) {
   const doc = buildDocument(blocks, { title, source });
   if (!doc.sentences.length) return showError('no-text', null, token);
   const startAt = position >= doc.sentences.length - 1 ? 0 : position;
   try {
-    id ??= await history.save({ kind, url, title, source, blocks, notes: docNotes, sentences: doc.sentences.length, cover, origin });
+    id ??= await history.save({ kind, url, title, source, blocks, notes: docNotes, sentences: doc.sentences.length, cover, origin, pdf });
   } catch {
     id = null; // the page still reads if the recent list cannot be written
   }
@@ -332,7 +356,10 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   clearSleep();
   keepAlive = false;
   currentId = id;
-  currentItem = { kind, url, title, source, notes: docNotes, cover };
+  currentItem = { kind, url, title, source, notes: docNotes, cover, pdf };
+  doc.outline = pdf?.outline ?? [];
+  doc.pageSizes = pdf?.pageSizes ?? null;
+  pageMap = buildPageMap(doc);
   finished = false;
   lastDetail = null;
   const isPdf = kind === 'document' && /^PDF\b/i.test(source || '');
@@ -343,6 +370,11 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
     if (token !== openToken) return;
   }
   surface.clear();
+  reader.pages.close();
+  pagesFor = null;
+  reader.setMode('text');
+  reader.setAway(false);
+  reader.setTicks(sectionStarts(doc));
   reader.setFocus(false);
   reader.setHeader(source || 'Pasted text', title);
   reader.setStatus(null);
@@ -353,6 +385,11 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   if (token !== openToken) return;
   surface.setSentence(doc.sentences[controller.index]);
   paintMarks();
+  if (pdf && (view ?? prefs.pdfView) === 'pages') {
+    const ok = await setReadMode('pages', { persist: false });
+    if (!ok && token === openToken) toast('Open the file again to see its pages.');
+    if (token !== openToken) return;
+  }
   if (autoplay) controller.play({ fromGesture: false });
 }
 
@@ -361,8 +398,8 @@ async function openRecent(id) {
   if (id === currentId && controller.doc) return showReader();
   const item = await history.get(id).catch(() => null);
   if (!item || !item.blocks) return refreshLibrary();
-  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: item.position ?? 0, cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined });
-  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin }).then(() => syncShortcuts()).catch(() => {});
+  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: item.position ?? 0, cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined, pdf: item.pdf ?? null, view: item.view });
+  history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin, pdf: item.pdf }).then(() => syncShortcuts()).catch(() => {});
 }
 
 const ERRORS = {
@@ -439,7 +476,7 @@ function noticeFor(n) {
   const parts = [];
   const s = n.setAside;
   if (s) {
-    const labels = [['references', 'reference', 'references'], ['footnotes', 'footnote', 'footnotes'], ['tables', 'table', 'tables'], ['figures', 'figure', 'figures'], ['captions', 'caption', 'captions'], ['other', 'other item', 'other items']];
+    const labels = [['references', 'reference', 'references'], ['footnotes', 'footnote', 'footnotes'], ['tables', 'table', 'tables'], ['figures', 'figure', 'figures'], ['captions', 'caption', 'captions'], ['unreadable', 'line in an unreadable font', 'lines in an unreadable font'], ['other', 'other item', 'other items']];
     const list = labels.filter(([k]) => s[k] > 0).map(([k, one, many]) => `${s[k]} ${s[k] === 1 ? one : many}`);
     if (list.length) parts.push(`Set aside, not read: ${list.join(', ')}.`);
   }
@@ -469,6 +506,8 @@ async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', t
     try {
       key = await docCache.keyFor(bytes);
       d = await docCache.get(key);
+      // A PDF read before Pages view existed has no page shapes: read it again so it can show them.
+      if (d?.kind === 'pdf' && !d.pageSizes) d = null;
     } catch {
       /* the cache is a convenience; reading goes on without it */
     }
@@ -487,14 +526,29 @@ async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', t
       if (key) docCache.put(key, d).catch(() => {});
     }
     if (token !== openToken) return;
-    const label = d.pages ? `${typeLabel(d.kind)} · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}` : typeLabel(d.kind);
-    const n = { setAside: d.setAside, scanPages: d.scanPages, truncated: d.truncated };
-    const hasNotes = (d.setAside && Object.values(d.setAside).some((x) => x > 0)) || d.scanPages?.length || d.truncated;
-    await startReading({ kind: 'document', title: d.title, source: label, blocks: d.blocks, notes: hasNotes ? n : null, cover, origin, token });
+    await presentParsed(d, { bytes, key, cover, origin, token });
   } catch (e) {
     if (e instanceof DocumentError) showError(DOC_ERROR_KEY[e.code] ?? e.code, e.detail, token);
     else showError('unreadable', null, token);
   }
+}
+
+/** A parsed document in hand: keep a PDF's bytes for Pages view, then start reading. */
+async function presentParsed(d, { bytes, key, cover = '', origin = '', token }) {
+  const label = d.pages ? `${typeLabel(d.kind)} · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}` : typeLabel(d.kind);
+  const n = { setAside: d.setAside, scanPages: d.scanPages, truncated: d.truncated };
+  const hasNotes = (d.setAside && Object.values(d.setAside).some((x) => x > 0)) || d.scanPages?.length || d.truncated;
+  let pdf = null;
+  if (d.kind === 'pdf' && key) {
+    pdf = { key, pageSizes: d.pageSizes ?? null, outline: d.outline ?? null };
+    try {
+      if (!(await fileStore.has(key))) await fileStore.put(key, bytes);
+    } catch {
+      /* without the bytes, Pages explains that the file needs opening again */
+    }
+    if (token !== openToken) return;
+  }
+  await startReading({ kind: 'document', title: d.title, source: label, blocks: d.blocks, notes: hasNotes ? n : null, cover, origin, pdf, token });
 }
 
 async function openPickedFile(file) {
@@ -617,6 +671,13 @@ function headingFor(i) {
   return at >= 0 ? heads[at].text : '';
 }
 
+/** "p. 12 · Heading" for the scrubber and the line above the transport bar. */
+function whereIs(i) {
+  const head = headingFor(i);
+  const page = pageMap.pageOfSentence[i];
+  return [page ? `p. ${page}` : '', head].filter(Boolean).join(' \u00b7 ');
+}
+
 let lastDetail = null;
 let saveTimer = 0;
 let lastSaved = 0;
@@ -639,6 +700,7 @@ controller.on('position', (d) => {
   paintTransport();
   paintPosition(d);
   surface.setSentence(d.sentence);
+  if (reader.mode === 'pages') reader.pages.setSentence(d.sentence, d.index);
   if (currentId) savePositionSoon();
   if (sleep?.section !== undefined && d.index >= sleep.section) {
     controller.pause();
@@ -676,7 +738,84 @@ function goTo(i) {
   const at = Math.min(doc.sentences.length - 1, Math.max(0, i));
   controller.jumpTo(at);
   surface.setSentence(doc.sentences[at]);
-  surface.returnToCurrent();
+  if (reader.mode === 'pages') {
+    reader.pages.setSentence(doc.sentences[at], at, { autoscroll: false });
+    reader.pages.returnToCurrent();
+  } else surface.returnToCurrent();
+}
+
+function goToPage(n) {
+  const i = pageMap.firstSentenceOnPage(n);
+  if (i < 0) return;
+  goTo(i);
+  if (reader.mode === 'pages') reader.pages.scrollToPage(n);
+}
+
+/** Press and hold on the back or forward button: the previous or next heading. */
+function jumpSection(dir) {
+  const doc = controller.doc;
+  if (!doc) return;
+  const to = sectionJump(sectionStarts(doc), controller.index, dir);
+  if (to < 0) return toast(dir > 0 ? 'That is the last section.' : 'That is the first section.');
+  goTo(to);
+  const head = headingFor(to);
+  if (head) toast(head.length > 60 ? `${head.slice(0, 57)}…` : head, { ms: 1800 });
+}
+/** Once, after the first tap on back or forward in a document with headings. */
+function sectionTip() {
+  if (!controller.doc?.headings?.length) return;
+  try {
+    if (localStorage.getItem('lector-tip-sections')) return;
+    localStorage.setItem('lector-tip-sections', '1');
+  } catch { return; }
+  toast('Tip: press and hold back or forward to jump a section.');
+}
+
+// ---- Text and Pages views of a PDF --------------------------------------------------------------
+const isPdfItem = () => currentItem?.kind === 'document' && Boolean(currentItem?.pdf) && /^PDF\b/i.test(currentItem.source || '');
+const hasRects = (doc) => doc.blocks.some((b) => b.rects?.length);
+
+/** Loads the PDF's bytes into the page view. False when this item can't show its pages. */
+async function openPages() {
+  const doc = controller.doc;
+  const meta = currentItem?.pdf;
+  if (!doc || !meta?.key || !hasRects(doc)) return false;
+  if (reader.pages.isOpen && pagesFor === currentId) return true;
+  const bytes = await fileStore.get(meta.key).catch(() => null);
+  if (!bytes) return false;
+  const id = currentId;
+  const token = openToken;
+  try {
+    await reader.pages.open({ bytes, doc, pageSizes: meta.pageSizes });
+  } catch {
+    return false;
+  }
+  if (token !== openToken || id !== currentId) {
+    reader.pages.close();
+    return false;
+  }
+  pagesFor = id;
+  return true;
+}
+
+/** 'text' or 'pages'. Resolves false when Pages can't be shown. */
+async function setReadMode(mode, { persist = true } = {}) {
+  const doc = controller.doc;
+  if (!doc) return false;
+  if (mode === 'pages') {
+    if (!(await openPages())) return false;
+    reader.pages.setNight(shownPrefs().background === 'night');
+    reader.pages.resetAway();
+    reader.setAway(false);
+    reader.pages.setSentence(doc.sentences[controller.index], controller.index, { autoscroll: false });
+    reader.setMode('pages');
+  } else {
+    reader.setMode('text');
+    reader.setAway(false);
+    requestAnimationFrame(() => surface.returnToCurrent());
+  }
+  if (persist && currentId) history.patch(currentId, { view: mode }).catch(() => {});
+  return true;
 }
 
 // ---- tapping, long-pressing and focus mode in the text --------------------------------------------
@@ -809,7 +948,8 @@ function openOverflow() {
   openActionList({
     title: 'More',
     items: [
-      { icon: 'list', label: 'Contents', onSelect: () => openContents({ doc, index: controller.index, onJump: goTo }) },
+      { icon: 'list', label: 'Contents', onSelect: () => openContents({ doc, index: controller.index, pageMap, onJump: (i) => goTo(i) }) },
+      pageMap.maxPage > 1 && pageMap.known ? { icon: 'file', label: 'Go to page', onSelect: () => openGoToPage({ pages: pageMap.maxPage, page: pageMap.pageOfSentence[controller.index] || 1, onGo: goToPage }) } : null,
       { icon: 'bookmark', label: 'Bookmarks and highlights', onSelect: () => openNotes() },
       { icon: 'search', label: 'Search in text', onSelect: () => openSearchSheet({ find: (q) => findInDocument(doc, q), onJump: goTo }) },
       { icon: 'bookmark', label: 'Add bookmark', onSelect: () => addBookmark() },
@@ -882,6 +1022,8 @@ function openQuick() {
     onSpeed: (v) => setSpeed(v),
     onPrefs: (patch) => applyPrefsPatch(patch),
     onMore: () => openSettings('reader'),
+    view: isPdfItem() ? reader.mode : null,
+    onView: (v) => setReadMode(v),
   });
 }
 
@@ -954,6 +1096,10 @@ async function saveForLater(input) {
         const d = await openFileBytes(a.bytes, { name: a.name, mime: 'application/pdf' });
         const label = d.pages ? `${typeLabel(d.kind)} · ${d.pages} ${d.pages === 1 ? 'page' : 'pages'}` : typeLabel(d.kind);
         entry = { kind: 'document', title: d.title, source: label, blocks: d.blocks };
+        try {
+          const key = await docCache.keyFor(a.bytes);
+          if (d.kind === 'pdf' && (await fileStore.put(key, a.bytes))) entry.pdf = { key, pageSizes: d.pageSizes ?? null, outline: d.outline ?? null };
+        } catch { /* saved without its pages */ }
       } else {
         const site = hostOf(r.url);
         entry = { kind: 'url', url: r.url, title: a.title || r.title || site, source: a.source || site, blocks: a.blocks };
@@ -1027,7 +1173,7 @@ async function removeItems(ids, { leave = false } = {}) {
       for (const it of gone) await history.restore(it).catch(() => {});
       refreshLibrary();
     },
-    onExpire: () => { for (const it of gone) notes.removeAll(it.id).catch(() => {}); },
+    onExpire: () => { for (const it of gone) { notes.removeAll(it.id).catch(() => {}); if (it.pdf?.key) fileStore.remove(it.pdf.key).catch(() => {}); } },
   });
 }
 
@@ -1039,8 +1185,9 @@ function confirmClear() {
       intro: 'This cannot be undone.',
       items: [
         { icon: 'trash', label: 'Clear', danger: true, onSelect: async () => {
-          if (currentId) { keepAlive = false; controller.stop(); currentId = null; }
+          if (currentId) { keepAlive = false; controller.stop(); currentId = null; reader.pages.close(); pagesFor = null; }
           await history.clear();
+          fileStore.clear().catch(() => {});
           refreshLibrary();
           settings.say('Library cleared.');
         } },
@@ -1199,6 +1346,8 @@ window.addEventListener('pagehide', flushPosition);
 
 showView('library');
 refreshLibrary();
+// Files whose library item has gone (aged out, or removed in another session) are let go at start-up.
+quiet(async () => fileStore.keepOnly((await history.list()).map((i) => i.pdf?.key).filter(Boolean)));
 books.isConnected().then((on) => {
   booksConnected = on;
   library.setBooksConnected(on);
@@ -1224,6 +1373,10 @@ if (!native) {
     setPrefs: (p) => applyPrefsPatch(p),
     shared: openShared,
     openFile: (bytes, name, mime = '') => openDocumentBytes({ bytes, name, mime }),
+    /** For screenshots: a parsed PDF (blocks with rects, pageSizes, outline) plus its original bytes. */
+    openParsed: async (d, bytes) => presentParsed(d, { bytes, key: await docCache.keyFor(bytes), token: ++openToken }),
+    setReadMode,
+    fileStore,
     action: handleAction,
     goBack,
     progressOf,

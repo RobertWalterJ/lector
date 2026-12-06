@@ -2,7 +2,7 @@
 // Reads a PDF with PDF.js and returns the raw layout. PDF.js itself is passed in, so this file
 // runs in the Web Worker (built bundle) and in Node tests (legacy build) alike, and the main
 // bundle never carries PDF.js.
-import { extractPages, readMeta } from './pdf-extract.js';
+import { extractPages, readMeta, readOutline } from './pdf-extract.js';
 import { layout } from './pdf-layout.js';
 import { DocumentError } from './errors.js';
 
@@ -19,7 +19,8 @@ export async function readPdf(bytes, { getDocument, OPS }, onProgress) {
     const meta = await readMeta(doc);
     const pages = await extractPages(doc, { OPS, onPage: (p, n) => onProgress?.(p, n) });
     const out = layout(pages);
-    return { meta, ...out };
+    const outline = await readOutline(doc);
+    return { meta, ...out, ...(outline.length ? { outline } : {}) };
   } catch (err) {
     if (/password/i.test(`${err?.name ?? ''} ${err?.message ?? ''}`)) throw new DocumentError('password');
     if (err instanceof DocumentError) throw err;

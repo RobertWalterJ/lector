@@ -110,6 +110,7 @@ export function createSettings(cb) {
 
     // Reading
     const speed = segmented({ label: 'Speed', options: SPEED.PRESETS.map((v) => ({ value: v, label: `${v.toFixed(1)}×`, aria: `${v.toFixed(1)} times` })), value: cb.getSpeed(), onChange: (v) => cb.onSpeed(v) });
+    const pdfView = segmented({ label: 'Open PDFs as', options: [{ value: 'text', label: 'Text' }, { value: 'pages', label: 'Pages' }], value: prefs.pdfView === 'pages' ? 'pages' : 'text', onChange: (v) => apply({ pdfView: v }) });
     const pause = segmented({ label: 'Pause between paragraphs', options: PAUSES, value: PAUSES.reduce((b, p) => (Math.abs(p.value - prefs.paragraphPauseMs) < Math.abs(b.value - prefs.paragraphPauseMs) ? p : b)).value, onChange: (v) => apply({ paragraphPauseMs: v }) });
 
     // Page
@@ -158,6 +159,8 @@ export function createSettings(cb) {
           h('div', { class: 'set-list' },
             switchRow('Underline each word', 'Follow the voice word by word.', 'wordHighlight'),
             switchRow('Academic mode for PDFs', 'Skips citations, bracketed numbers and web addresses while reading.', 'academicPdf')),
+          h('p', { class: 'set-sub', text: 'Open PDFs as' }), pdfView,
+          h('p', { class: 'view-note', text: 'Pages shows the real page when the file is saved on this phone. You can switch any time in the Aa menu.' }),
           h('p', { class: 'set-sub', text: 'Pause between paragraphs' }), pause),
         section('Page',
           preview,

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Ported from CitySteps Reader (Robert's own project), app/js/parse/extract.js
 
+import { mapOutline } from './pdf-text.js';
+
 // Pull raw text items out of a PDF.js document, page by page.
 //
 // Kept separate from layout.js so the same layout code runs in the browser
@@ -13,8 +15,7 @@
 // CPPS report on the PC. OPS is PDF.js's operator table, passed in so this
 // file never imports PDF.js.
 const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
-async function imagesOn(page, OPS, W, H) {
-  const ops = await page.getOperatorList();
+async function imagesOn(ops, OPS, W, H) {
   let ctm = [1, 0, 0, 1, 0, 0];
   const stack = [], out = [];
   for (let i = 0; i < ops.fnArray.length; i++) {
@@ -44,6 +45,19 @@ export async function extractPages(doc, { onPage, OPS } = {}) {
     const page = await doc.getPage(p);
     const vp = page.getViewport({ scale: 1 });
     const tc = await page.getTextContent();
+    // Loading the operator list also loads the page's fonts, so their real names (".-Bold") are known.
+    const ops = await page.getOperatorList().catch(() => null);
+    // PDF.js numbers fonts per page ("g_d0_f4"), so the real name (subset tag removed) is what
+    // compares across pages.
+    const info = new Map();
+    const fontInfo = (fontName) => {
+      if (!info.has(fontName)) {
+        let nm = '';
+        try { nm = page.commonObjs.get(fontName)?.name || ''; } catch { nm = ''; }
+        info.set(fontName, { name: nm.replace(/^[A-Z]{6}\+/, '') || fontName || '', bold: /bold|black|heavy|semibold|demi/i.test(nm) });
+      }
+      return info.get(fontName);
+    };
     const items = [];
     for (const i of tc.items) {
       if (!i.str || !i.str.trim()) continue;
@@ -52,14 +66,30 @@ export async function extractPages(doc, { onPage, OPS } = {}) {
       // line with the body would splice it into sentences.
       if (Math.abs(t[1]) > 0.01 || Math.abs(t[2]) > 0.01) continue;
       const size = Math.abs(t[3]) || Math.abs(t[0]) || i.height || 10;
-      items.push({ s: i.str, x: t[4], y: t[5], w: i.width, size, font: i.fontName || '' });
+      items.push({ s: i.str, x: t[4], y: t[5], w: i.width, size, font: fontInfo(i.fontName).name, bold: fontInfo(i.fontName).bold });
     }
-    const images = OPS ? await imagesOn(page, OPS, vp.width, vp.height).catch(() => []) : [];
+    const images = OPS && ops ? await imagesOn(ops, OPS, vp.width, vp.height).catch(() => []) : [];
     pages.push({ n: p, W: vp.width, H: vp.height, items, images });
     page.cleanup?.();
     onPage?.(p, doc.numPages);
   }
   return pages;
+}
+
+/** The PDF's own outline as [{title, page, level}], or [] when it has none. */
+export async function readOutline(doc) {
+  try {
+    const raw = await doc.getOutline();
+    if (!raw?.length) return [];
+    return await mapOutline(raw, async (dest) => {
+      const d = typeof dest === 'string' ? await doc.getDestination(dest) : dest;
+      const ref = Array.isArray(d) ? d[0] : null;
+      if (ref == null) return null;
+      return typeof ref === 'number' ? ref + 1 : (await doc.getPageIndex(ref)) + 1;
+    });
+  } catch {
+    return [];
+  }
 }
 
 export async function readMeta(doc) {

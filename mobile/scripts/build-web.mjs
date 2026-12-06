@@ -56,6 +56,28 @@ await build({
   plugins: [nodeOnlyEmpty],
 });
 
+// Pages view draws the real PDF pages. Its renderer is a separate file the app imports only when
+// Pages opens, so the main bundle stays small. PDF.js's own worker and its fonts and decoders are
+// copied beside it (packaged, never fetched from a CDN).
+await build({
+  entryPoints: { 'pdf-pages': join(web, 'pdf-pages-entry.js') },
+  outdir: www,
+  bundle: true,
+  format: 'esm',
+  platform: 'browser',
+  target: 'chrome120',
+  legalComments: 'none',
+  logLevel: 'warning',
+  nodePaths: [join(mobile, 'node_modules'), join(root, 'node_modules')],
+  plugins: [nodeOnlyEmpty],
+});
+{
+  const pdfjs = [join(mobile, 'node_modules/pdfjs-dist'), join(root, 'node_modules/pdfjs-dist')].find((p) => existsSync(p));
+  if (!pdfjs) throw new Error('pdfjs-dist not found');
+  cpSync(join(pdfjs, 'build/pdf.worker.mjs'), join(www, 'pdfjs-worker.js'));
+  for (const d of ['standard_fonts', 'wasm']) cpSync(join(pdfjs, d), join(www, 'pdfjs', d), { recursive: true });
+}
+
 // Design tokens from the shared constants, so the app and the extension use the same colours.
 const vars = (o, indent = '  ') => Object.entries(o).map(([k, v]) => `${indent}--${k}: ${v};`).join('\n');
 writeFileSync(

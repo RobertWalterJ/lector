@@ -12,7 +12,9 @@
 // Input: pages from extract.js. Output: { blocks, sections, stats }.
 // Pure functions, no DOM, no PDF.js: runs in the worker and in Node tests.
 
-export const LAYOUT_VERSION = 6;
+import { countBad, stripBad, despace, isSpacedRun } from './pdf-text.js';
+
+export const LAYOUT_VERSION = 7;
 
 const HEAD_BAND = 0.09;          // top and bottom 9% of a page: where running headers live
 const REFS_RE = /^(\d+\.?\s*)?(references|bibliography|works cited|literature cited|sources|endnotes|notes|reference list)\s*:?$/i;
@@ -136,14 +138,30 @@ function buildLines(page, gutters) {
   }
   for (const l of lines) {
     l.parts.sort((a, b) => a.x - b.x);
-    let t = '', prevEnd = null;
+    // Letter-spaced running heads ("I M F G", "P a p e r s", "o n"): a short run of single letters
+    // beside letter-spaced text is part of it, so "o n" becomes "on".
+    for (let again = true; again;) {
+      again = false;
+      l.parts.forEach((p, k) => {
+        if (!p.ls && isSpacedRun(p.s) && (l.parts[k - 1]?.ls || l.parts[k + 1]?.ls)) { p.s = p.s.replace(/ /g, ''); p.ls = true; again = true; }
+      });
+    }
+    let t = '', prevEnd = null, prevPart = null;
     l.segments = 1;
     for (const p of l.parts) {
       const gap = prevEnd == null ? 0 : p.x - prevEnd;
       if (prevEnd != null && gap > p.size * 1.5) l.segments++;
-      if (prevEnd != null && gap > p.size * 0.15 && !t.endsWith(' ') && !p.s.startsWith(' ')) t += ' ';
-      t += p.s; prevEnd = p.x + p.w;
+      // Separate letter-spaced items are separate words, whatever the gap.
+      if (prevEnd != null && (gap > p.size * 0.15 || p.ls || prevPart?.ls) && !t.endsWith(' ') && !p.s.startsWith(' ') && p.s) t += ' ';
+      t += p.s; prevEnd = p.x + p.w; prevPart = p;
     }
+    // Glyphs with no Unicode mapping were stripped from the items. A line that lost a quarter or
+    // more of its characters is unreliable; it is dropped later and counted.
+    l.bad = l.parts.reduce((n, p) => n + (p.bad || 0), 0);
+    const rawLen = l.parts.reduce((n, p) => n + (p.raw ?? p.s.length), 0);
+    l.unreadable = l.bad > 0 && l.bad / Math.max(1, rawLen) > 0.25;
+    const shown = l.parts.reduce((n, p) => n + p.s.length, 0);
+    l.bold = shown > 0 && l.parts.reduce((n, p) => n + (p.bold ? p.s.length : 0), 0) / shown >= 0.8;
     l.text = t.replace(/\s+/g, ' ').trim();
     // Size of the dominant text on the line, not the biggest glyph (a drop cap
     // or a superscript should not turn a body line into a heading).
@@ -153,9 +171,12 @@ function buildLines(page, gutters) {
     const byFont = new Map();
     for (const p of l.parts) byFont.set(p.font, (byFont.get(p.font) || 0) + p.s.length);
     l.font = [...byFont].sort((a, b) => b[1] - a[1])[0][0];
+    // One font all the way along (bar a stray character or two): an italic case name inside a
+    // sentence makes a line of body text, not a heading.
+    l.pure = l.parts.filter((p) => p.font !== l.font && p.s.trim().length > 2).length === 0;
     l.h = l.size;
   }
-  return lines.filter((l) => l.text);
+  return lines.filter((l) => l.text || l.unreadable);
 }
 
 // Reading order: full-width lines split the page into bands; within a band,
@@ -236,13 +257,53 @@ function tableRegions(page) {
   return regions;
 }
 
+// ---------- item cleaning, geometry ----------
+
+// Strip unmapped glyphs, join letter-spaced items, remember how much was lost.
+function prepPage(pg) {
+  const items = pg.items.map((i) => {
+    const bad = countBad(i.s);
+    let s = bad ? stripBad(i.s) : i.s;
+    const d = despace(s);
+    return { ...i, s: d ?? s, ls: d != null, bad, raw: i.s.replace(/\s/g, '').length };
+  });
+  return { ...pg, items };
+}
+
+const r2 = (n) => Math.round(n * 100) / 100;
+// A line's box in PDF user-space units, origin top-left (PDF.js gives baselines from the bottom).
+function box(H, x0, x1, baseline, size) {
+  return { x: r2(x0), y: r2(H - (baseline + size * 0.85)), w: r2(x1 - x0), h: r2(size * 1.05) };
+}
+const lineRect = (l, H, text) => ({ page: l.page, ...box(H, l.x0, l.x1, l.y, l.size), start: 0, end: text.length });
+
+// "harm-" + "less" joins; "Weston-" + "Mount" keeps its hyphen. Returns the joined text and where
+// the second part starts, so character offsets stay exact.
+function joinAt(a, b) {
+  let head = a, sep = ' ';
+  if (/[A-Za-z]-$/.test(a) && /^[a-z]/.test(b)) { head = a.slice(0, -1); sep = ''; }
+  else if (/[A-Z]{2}-$/.test(a) && /^[A-Z]{2}/.test(b)) { head = a.slice(0, -1); sep = ''; }
+  else if (/[A-Za-z]-$/.test(a)) sep = '';
+  return { text: head + sep + b, headLen: head.length, bStart: head.length + sep.length };
+}
+
+// Appends block b's text and rects to block a (a.text, a.rects).
+function appendText(a, b) {
+  const j = joinAt(a.text, b.text);
+  const last = a.rects?.[a.rects.length - 1];
+  if (last && last.end > j.headLen) last.end = j.headLen;
+  a.text = j.text;
+  if (a.rects || b.rects) a.rects = [...(a.rects || []), ...(b.rects || []).map((r) => ({ ...r, start: r.start + j.bStart, end: r.end + j.bStart }))];
+}
+
 // ---------- document level ----------
 
 const norm = (s) => s.replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().toLowerCase();
 const isPageNumber = (t) => /^((page|p\.)\s*)?[\divxlc]{1,5}(\s*(of|\/)\s*\d+)?$/i.test(t) || /^[-\u2013|•]\s*\d{1,4}\s*[-\u2013|•]$/.test(t);
 
-export function layout(pages) {
-  const stats = { pages: pages.length, textPages: 0, scanPages: [], ocrPages: [], twoColumnPages: 0, runningDropped: 0, pageNumbersDropped: 0, tables: 0, footnotes: 0, tagged: false };
+export function layout(rawPages) {
+  const pages = rawPages.map(prepPage);
+  const stats = { pages: pages.length, textPages: 0, scanPages: [], ocrPages: [], twoColumnPages: 0, runningDropped: 0, pageNumbersDropped: 0, tables: 0, footnotes: 0, tagged: false, unreadable: 0 };
   const per = pages.map((pg) => {
     const scan = pg.items.length < 5;
     if (scan) { stats.scanPages.push(pg.n); return { pg, scan, lines: [], tables: [], figures: [] }; }
@@ -268,10 +329,10 @@ export function layout(pages) {
 
   // Body text size: the size carrying the most characters.
   const hist = new Map();
-  for (const p of per) for (const l of p.lines) { const k = l.size; hist.set(k, (hist.get(k) || 0) + l.text.length); }
+  for (const p of per) for (const l of p.lines) { if (l.unreadable) continue; const k = l.size; hist.set(k, (hist.get(k) || 0) + l.text.length); }
   const body = [...hist].sort((a, b) => b[1] - a[1])[0]?.[0] || 10;
   const fonts = new Map();
-  for (const p of per) for (const l of p.lines) fonts.set(l.font, (fonts.get(l.font) || 0) + l.text.length);
+  for (const p of per) for (const l of p.lines) if (!l.unreadable) fonts.set(l.font, (fonts.get(l.font) || 0) + l.text.length);
   const bodyFont = [...fonts].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 
   // Running headers and footers: same text (numbers ignored) in the top or
@@ -298,6 +359,8 @@ export function layout(pages) {
 
   // Heading sizes: distinct sizes clearly above body, ranked.
   const headSizes = [...hist.keys()].filter((s) => s >= body * 1.12).sort((a, b) => b - a);
+  // Bold or numbered headings at body size rank below every larger size.
+  const boldLevel = Math.min(4, Math.min(3, headSizes.length) + 1);
   const levelOf = (size) => Math.min(3, Math.max(1, headSizes.findIndex((s) => Math.abs(s - size) < 0.6) + 1 || 3));
 
   const blocks = [];
@@ -313,6 +376,10 @@ export function layout(pages) {
       kind: 'table', page: pg.n, y: t.top,
       text: t.rows.map((r) => r.cells.map((c) => c.t.trim()).join(' | ')).join('\n'),
       bbox: { page: pg.n, x: 0, y: t.bottom, w: pg.W, h: t.top - t.bottom },
+      rowRects: t.rows.map((r) => {
+        const x0 = Math.min(...r.cells.map((c) => c.x0)), x1 = Math.max(...r.cells.map((c) => c.x1));
+        return { page: pg.n, ...box(pg.H, x0, x1, r.y, Math.max(...r.parts.map((q) => q.size))) };
+      }),
     }));
     stats.tables += tableBlocks.length;
     for (const f of p.figures) {
@@ -324,10 +391,11 @@ export function layout(pages) {
     // Drop running heads and page numbers; mark footnotes.
     const kept = [];
     let lowestBody = Infinity;
-    for (const l of p.lines) if (l.size >= body * 0.9) lowestBody = Math.min(lowestBody, l.y);
+    for (const l of p.lines) if (!l.unreadable && l.size >= body * 0.9) lowestBody = Math.min(lowestBody, l.y);
     for (const l of p.lines) {
       if ((edge(l, pg) && running.has(norm(l.text))) || (nearEdge(l, pg) && runningAt.has(place(l, pg)))) { stats.runningDropped++; continue; }
       if (edge(l, pg) && isPageNumber(l.text)) { stats.pageNumbersDropped++; continue; }
+      if (l.unreadable) { stats.unreadable++; continue; }
       l.foot = l.y < pg.H * 0.3 && l.y < lowestBody && l.size <= body * 0.88;
       kept.push(l);
     }
@@ -345,13 +413,13 @@ export function layout(pages) {
     }
     // Lines into paragraphs.
     let para = null;
-    const flush = () => { if (para) { push(finish(para, body, levelOf, bodyFont)); para = null; } };
+    const flush = () => { if (para) { push(finish(para, body, levelOf, bodyFont, boldLevel, pg.H)); para = null; } };
     let ti = 0;
     for (const l of kept) {
       while (ti < tableBlocks.length && tableBlocks[ti].y > l.y) { flush(); push(tableBlocks[ti++]); }
       if (para && continues(para, l, body, right)) { add(para, l); continue; }
       flush();
-      para = { lines: [l], page: pg.n, x0: l.x0, x1: l.x1, top: l.y, bottom: l.y, size: l.size, foot: l.foot, side: l.side, font: l.font };
+      para = { lines: [l], page: pg.n, x0: l.x0, x1: l.x1, top: l.y, bottom: l.y, size: l.size, foot: l.foot, side: l.side, font: l.font, bold: l.bold };
     }
     flush();
     while (ti < tableBlocks.length) push(tableBlocks[ti++]);
@@ -363,12 +431,15 @@ export function layout(pages) {
   for (const b of blocks) {
     const prev = merged[merged.length - 1];
     if (prev && prev.kind === 'para' && b.kind === 'para' && !/[.!?:;"”’)]$/.test(prev.text) && /^[a-z(]/.test(b.text)) {
-      prev.text = joinText(prev.text, b.text);
+      appendText(prev, b);
       prev.pages = [...new Set([...(prev.pages || [prev.page]), b.page])];
       continue;
     }
     merged.push(b);
   }
+
+  mergeHeadings(merged);
+  levelBodyHeadings(merged, boldLevel);
 
   // Section structure, abstract, references, captions.
   let inRefs = false, refLevel = 9, afterAbstract = false;
@@ -406,20 +477,21 @@ export function layout(pages) {
     const b = merged[k], prev = merged[k - 1];
     if (b.kind === 'reference' && prev.kind === 'reference' && b.page === prev.page && b.side === prev.side &&
         b.bbox.x > prev.bbox.x + 4) {
-      prev.text = joinText(prev.text, b.text);
+      appendText(prev, b);
       merged.splice(k, 1);
     }
   }
   // A references section with no heading of its own (Phase 0: the Keil chapter)
   // is left alone rather than guessed at.
 
-  merged.forEach((b, i) => { b.seq = i; delete b.foot; delete b.y; delete b.side; });
+  merged.forEach((b, i) => { b.seq = i; delete b.foot; delete b.y; delete b.side; delete b.size; delete b.bodyHead; });
   // Point each section at its own heading block (titles can repeat).
   for (const s of sections) { s.seq = s.block.seq; delete s.block; }
   stats.references = merged.some((b) => b.refsHeading);
   stats.body = body;
   stats.running = [...running];
-  return { blocks: merged, sections: sections.filter((s) => s.seq >= 0), stats };
+  const pageSizes = pages.map((p) => ({ w: p.W, h: p.H }));
+  return { blocks: merged, sections: sections.filter((s) => s.seq >= 0), stats, pageSizes };
 }
 
 function mostlyNumbers(t) {
@@ -454,11 +526,18 @@ function continues(para, l, body, right) {
     if ((right[last.side] ?? last.x1) - last.x1 > nextWord + last.size * 1.5) { para.lead = true; return false; }
   }
   if (l.foot !== para.foot) return false;
+  // A short bold line on its own is a heading: it neither continues the text above nor takes the
+  // text below ("Keywords:" bold inside a line of body text never gets here, the line is mixed).
+  if (l.bold !== last.bold && (l.bold ? l.text.length < 100 && !/[.,;]$/.test(l.text) : last.text.length < 100 && !/[.,;]$/.test(last.text))) return false;
+  // A numbered section label ("2.1 Methods", "Part II") is a line of its own.
+  if (isSectionLabel(l.text) || (para.lines.length === 1 && isSectionLabel(last.text))) return false;
   if (l.side !== last.side && last.side !== 0 && l.side !== 0) return false;
   const gap = last.y - l.y;                      // baseline to baseline
   const lead = Math.max(last.size, l.size);
   if (gap <= 0 || gap > lead * 1.75) return false;
   if (Math.abs(l.size - para.size) > 0.9) return false;
+  // A heading-sized line that closes a sentence ends the heading.
+  if (para.size >= body * 1.12 && /[.!?]["\u201d\u2019)]?$/.test(last.text)) return false;
   // A short first line in another font, with no closing punctuation, is a
   // bold subheading at body size ("Revitalization or Gentrification?").
   if (para.lines.length === 1 && last.font !== l.font && last.text.length < 100 && !/[.,;:]$/.test(last.text)) return false;
@@ -473,38 +552,92 @@ function continues(para, l, body, right) {
   return true;
 }
 
+const foot = (para) => !!para.foot;
+
 function add(para, l) {
   para.lines.push(l);
   para.x0 = Math.min(para.x0, l.x0); para.x1 = Math.max(para.x1, l.x1); para.bottom = l.y;
 }
 
-function joinText(a, b) {
-  // "harm-" + "less" joins; "Weston-" + "Mount" keeps its hyphen.
-  if (/[A-Za-z]-$/.test(a) && /^[a-z]/.test(b)) return a.slice(0, -1) + b;
-  // The same break in capitals ("LAN-" / "GUAGE" in an all-caps title).
-  if (/[A-Z]{2}-$/.test(a) && /^[A-Z]{2}/.test(b)) return a.slice(0, -1) + b;
-  if (/[A-Za-z]-$/.test(a)) return a + b;
-  return a + ' ' + b;
-}
+const joinText = (a, b) => joinAt(a, b).text;
 
-function finish(para, body, levelOf, bodyFont) {
-  let text = para.lines[0].text;
-  for (let k = 1; k < para.lines.length; k++) text = joinText(text, para.lines[k].text);
-  text = text.replace(/\s+/g, ' ').trim();
+// "2.1 Methods", "3. Results", "Part II", "Appendix A": short, no closing punctuation.
+const LABEL_RE = /^((\d+(\.\d+)+\.?|\d+\.|[IVX]+\.|[A-Z]\.)\s+[A-Z\u201c"]|(part|section|chapter|appendix)\s+([IVXLC]+|\d+|[A-Z])\b(?![a-z]))/;
+const isSectionLabel = (t) => t.length < 120 && !/[.,;:]$/.test(t) && LABEL_RE.test(t) && !/^\d+\.\s+[A-Z][a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]+\s+[a-z]/.test(t);
+const labelDepth = (t) => (/^\d+(\.\d+)+/.exec(t)?.[0].split('.').length ?? 1);
+
+function finish(para, body, levelOf, bodyFont, boldLevel, H) {
+  // Line texts are already single-spaced and trimmed, so offsets into the joined text are exact.
+  const first = para.lines[0];
+  const acc = { text: first.text, rects: [lineRect(first, H, first.text)] };
+  for (let k = 1; k < para.lines.length; k++) {
+    const l = para.lines[k];
+    appendText(acc, { text: l.text, rects: [lineRect(l, H, l.text)] });
+  }
+  const text = acc.text;
   const b = {
-    kind: 'para', page: para.page, text, y: para.top, foot: para.foot, side: para.side,
+    kind: 'para', page: para.page, text, rects: acc.rects, size: para.size, y: para.top, foot: para.foot, side: para.side,
     bbox: { page: para.page, x: para.x0, y: para.bottom, w: para.x1 - para.x0, h: para.top - para.bottom + para.size },
   };
   const short = text.length < 140 && para.lines.length <= 3 && !/[.,;]$/.test(text);
+  const atBody = Math.abs(para.size - body) < 0.9;
   if (short && para.size >= body * 1.12) { b.kind = 'heading'; b.level = levelOf(para.size); }
-  else if (para.lead && para.lines.length === 1) { b.kind = 'heading'; b.level = 3; }
+  else if (para.bold && para.lines.every((l) => l.bold) && para.lines.length <= 2 && text.length < 110 && !/[.,;]$/.test(text) &&
+           /^[A-Z0-9"\u201c\u2018']/.test(text) && para.size >= body * 0.9 && !foot(para)) { b.kind = 'heading'; b.level = boldLevel; b.bodyHead = true; }
+  else if (para.lines.length === 1 && atBody && isSectionLabel(text)) { b.kind = 'heading'; b.level = boldLevel; b.bodyHead = true; }
+  else if (para.lead && para.lines.length === 1) { b.kind = 'heading'; b.level = boldLevel; b.bodyHead = true; }
   else if (para.lines.length <= 2 && text.length < 110 && !/[.,;:]$/.test(text) && /^[A-Z"“‘']/.test(text) &&
-           para.font !== bodyFont && Math.abs(para.size - body) < 0.9 && para.lines.every((l) => l.font === para.font)) { b.kind = 'heading'; b.level = 3; }
+           para.font !== bodyFont && Math.abs(para.size - body) < 0.9 && para.lines.every((l) => l.font === para.font && l.pure)) { b.kind = 'heading'; b.level = boldLevel; b.bodyHead = true; }
   else if (para.lines.length === 1 && text.length < 80 && !/[.,;:]$/.test(text) &&
            (/^(\d+(\.\d+)*\.?|[IVX]+\.|[A-Z]\.)\s+[A-Z]/.test(text) || REFS_RE.test(text) || ABSTRACT_RE.test(text) ||
-            (/^[A-Z][A-Z0-9 ,&'’\-\u2013:]{3,}$/.test(text) && /[A-Z]{3}/.test(text)))) { b.kind = 'heading'; b.level = 3; }
+            (/^[A-Z][A-Z0-9 ,&'’\-\u2013:]{3,}$/.test(text) && /[A-Z]{3}/.test(text)))) { b.kind = 'heading'; b.level = boldLevel; b.bodyHead = true; }
+  if (b.kind === 'heading' && /^(ISBN|ISSN)\b/i.test(text)) { b.kind = 'para'; delete b.level; delete b.bodyHead; }
   return b;
 }
 
 // What gets read aloud by default. The reader's skip switches can widen this.
 export const READ_BY_DEFAULT = new Set(['heading', 'para', 'abstract']);
+
+// A title set over several lines comes out as one block per line; join the ones that belong
+// together. A "By" byline is a paragraph, not a heading, and takes the author line under it.
+function mergeHeadings(blocks) {
+  const gapOf = (a, b) => a.bbox.y - b.y; // last baseline of a to first baseline of b
+  for (let k = 0; k < blocks.length; k++) {
+    const b = blocks[k];
+    if (b.kind !== 'heading' || !/^by(\s|$)/i.test(b.text) || b.text.length > 80) continue;
+    b.kind = 'para'; delete b.level;
+    const nx = blocks[k + 1];
+    // A lone "By" takes the author line under it.
+    if (/^by$/i.test(b.text) && nx && nx.kind === 'heading' && nx.page === b.page && gapOf(b, nx) > 0 && gapOf(b, nx) < b.size * 2.5 && nx.text.length < 80 && !/[.!?]$/.test(nx.text)) {
+      appendText(b, nx); b.bbox = { ...b.bbox, y: nx.bbox.y };
+      blocks.splice(k + 1, 1);
+    }
+  }
+  for (let k = blocks.length - 1; k > 0; k--) {
+    const a = blocks[k - 1], b = blocks[k];
+    if (a.kind !== 'heading' || b.kind !== 'heading' || a.page !== b.page || a.level !== b.level) continue;
+    if (Math.abs(a.size - b.size) > 0.6 || a.side !== b.side) continue;
+    const gap = gapOf(a, b);
+    if (gap <= 0 || gap > Math.max(a.size, b.size) * 1.7) continue;
+    if (/[.!?]["\u201d\u2019)]?$/.test(a.text) || isSectionLabel(b.text) || a.text.length > 200) continue;
+    appendText(a, b);
+    a.bbox = { ...a.bbox, y: b.bbox.y, h: a.bbox.h + (a.bbox.y - b.bbox.y) };
+    blocks.splice(k, 1);
+  }
+}
+
+// Headings at body size carry no size to rank them by. Numbering gives the depth ("2.1" is under
+// "2"); an unnumbered one right after a numbered section is a sub-heading of it. Abstract,
+// references and the front matter stay at the top of the body-size ranks.
+function levelBodyHeadings(blocks, boldLevel) {
+  let under = 0; // level of the last numbered heading, 0 when none is open
+  for (const b of blocks) {
+    if (b.kind !== 'heading' || !b.bodyHead) continue;
+    if (REFS_RE.test(b.text) || ABSTRACT_RE.test(b.text)) { under = 0; b.level = boldLevel; continue; }
+    if (isSectionLabel(b.text)) {
+      b.level = Math.min(6, boldLevel + labelDepth(b.text) - 1);
+      under = b.level;
+    } else if (under) b.level = Math.min(6, under + 1);
+    else b.level = boldLevel;
+  }
+}

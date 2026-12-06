@@ -13,7 +13,11 @@ export function section(label, ...children) {
   return h('section', { class: 'vsection', attrs: { 'aria-labelledby': id } }, h('h3', { class: 'label', attrs: { id }, text: label }), ...children);
 }
 
-/** @param {{prefs: object, speed: number, onSpeed: (v: number) => void, onPrefs: (patch: object) => object, onMore: () => void}} o */
+/**
+ * @param {{prefs: object, speed: number, onSpeed: (v: number) => void, onPrefs: (patch: object) => object, onMore: () => void,
+ *          view?: 'text' | 'pages' | null, onView?: (v: 'text' | 'pages') => Promise<boolean>}} o
+ *   `view` is null for anything that is not a PDF; onView resolves false when the pages can't be shown.
+ */
 export function openQuickSheet(o) {
   return openSheet({
     title: 'Reading look',
@@ -25,7 +29,29 @@ export function openQuickSheet(o) {
       const r = READER.RANGES.size;
       const val = h('span', { class: 'scale-value', text: `${prefs.size} px` });
       const size = detent({ label: 'Text size', min: r.min, max: r.max, step: 2, value: prefs.size, format: (v) => `${v} px`, onChange: (v) => { val.textContent = `${v} px`; o.onPrefs({ size: v }); } });
+      let viewSection = null;
+      if (o.view) {
+        const note = h('p', { class: 'view-note', attrs: { role: 'status', 'aria-live': 'polite' } });
+        const paintNote = (v, msg = '') => {
+          note.textContent = msg || (v === 'pages' && prefs.background === 'night' ? 'In Night, the pages are shown dark, like the rest of the screen.' : v === 'pages' ? 'The real pages, with the sentence lit up.' : 'Just the words, set the way you like.');
+        };
+        let now = o.view;
+        const seg = segmented({ label: 'View', options: [{ value: 'text', label: 'Text' }, { value: 'pages', label: 'Pages' }], value: now, onChange: async (v) => {
+          const ok = await o.onView(v);
+          if (!ok) {
+            seg.set(now);
+            paintNote(now, 'Open the file again to see its pages.');
+            return;
+          }
+          now = v;
+          paintNote(v);
+        } });
+        paintNote(now);
+        viewSection = section('View', seg, note);
+        page.addEventListener('click', () => setTimeout(() => paintNote(now), 0));
+      }
       body.append(
+        ...(viewSection ? [viewSection] : []),
         section('Speed', speed),
         section('Text size', h('div', { class: 'scale-row' }, size, val)),
         section('Page', page),

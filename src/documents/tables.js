@@ -21,14 +21,20 @@ export function looksLikeHeader(rows) {
  * @returns {string[]} one line of text per row to read (the header row is not repeated)
  */
 export function tableLines(rows) {
+  return tableLinesWithRows(rows).map((l) => l.text);
+}
+
+/** Like tableLines, but each line says which input row it came from (for page geometry). */
+export function tableLinesWithRows(rows) {
   const clean = rows.map((r) => r.map((c) => cleanText(c)));
   const header = looksLikeHeader(clean);
   const lines = [];
   const body = header ? clean.slice(1) : clean;
-  for (const r of body) {
+  const base = header ? 1 : 0;
+  for (const [ri, r] of body.entries()) {
     const cells = header ? r.map((c, i) => (c ? `${clean[0][i] ? `${clean[0][i]}: ` : ''}${c}` : '')) : r;
     const line = cells.filter(Boolean).join(', ');
-    if (line) lines.push(line);
+    if (line) lines.push({ text: line, row: ri + base });
   }
   return lines;
 }

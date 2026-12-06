@@ -6,7 +6,7 @@
 const esc = (s) => s.replace(/[\\()]/g, (c) => `\\${c}`);
 
 /** @param {{x: number, y: number, size?: number, bold?: boolean, text?: string, runs?: {text: string, size?: number, rise?: number}[]}[][]} pages */
-export function makePdf(pages, { W = 612, H = 792, title = '' } = {}) {
+export function makePdf(pages, { W = 612, H = 792, title = '', outline = null } = {}) {
   const objs = [];
   const add = (body) => objs.push(body) && objs.length;
   const catalog = add('');
@@ -25,7 +25,23 @@ export function makePdf(pages, { W = 612, H = 792, title = '' } = {}) {
     const c = add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
     kids.push(add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${c} 0 R >>`));
   }
-  objs[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
+  // Bookmarks: [{title, page (1-based), children?}], any depth.
+  let outlinesRef = '';
+  if (outline?.length) {
+    const build = (items, parent) => {
+      const ids = items.map(() => add(''));
+      items.forEach((it, i) => {
+        const kid = it.children?.length ? build(it.children, ids[i]) : null;
+        objs[ids[i] - 1] = `<< /Title (${esc(it.title)}) /Parent ${parent} 0 R${i ? ` /Prev ${ids[i - 1]} 0 R` : ''}${i < ids.length - 1 ? ` /Next ${ids[i + 1]} 0 R` : ''}${kid ? ` /First ${kid.first} 0 R /Last ${kid.last} 0 R /Count ${kid.count}` : ''} /Dest [${kids[it.page - 1]} 0 R /Fit] >>`;
+      });
+      return { first: ids[0], last: ids[ids.length - 1], count: items.length };
+    };
+    const root = add('');
+    const top = build(outline, root);
+    objs[root - 1] = `<< /Type /Outlines /First ${top.first} 0 R /Last ${top.last} 0 R /Count ${top.count} >>`;
+    outlinesRef = ` /Outlines ${root} 0 R`;
+  }
+  objs[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R${outlinesRef} >>`;
   objs[pagesObj - 1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`;
   let out = '%PDF-1.4\n';
   const offsets = [];

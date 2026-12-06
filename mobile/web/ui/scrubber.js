@@ -9,7 +9,8 @@ export function createScrubber(cb) {
   const fill = h('span', { class: 'scrub-fill' });
   const thumb = h('span', { class: 'scrub-thumb' });
   const preview = h('span', { class: 'scrub-preview', attrs: { hidden: true, 'aria-hidden': 'true' } });
-  const track = h('span', { class: 'scrub-track' }, fill);
+  const ticks = h('span', { class: 'scrub-ticks', attrs: { 'aria-hidden': 'true' } });
+  const track = h('span', { class: 'scrub-track' }, fill, ticks);
   const el = h('div', {
     class: 'scrubber',
     attrs: { role: 'slider', tabindex: 0, 'aria-label': 'Position in the text', 'aria-valuemin': 1, 'aria-valuemax': 1, 'aria-valuenow': 1 },
@@ -18,6 +19,15 @@ export function createScrubber(cb) {
   let index = 0;
   let dragging = false;
   let dragIndex = 0;
+  let tickAt = []; // sentence indexes where a heading starts
+
+  function paintTicks() {
+    ticks.replaceChildren(...(total > 1 ? tickAt.filter((i) => i > 0 && i < total) : []).map((i) => {
+      const t = h('span', { class: 'scrub-tick' });
+      t.style.left = `${(i / (total - 1)) * 100}%`;
+      return t;
+    }));
+  }
 
   function paint(i) {
     const f = total > 1 ? i / (total - 1) : 0;
@@ -82,7 +92,16 @@ export function createScrubber(cb) {
   });
   return {
     el,
+    /** Faint marks along the bar where headings start. */
+    setTicks(list) {
+      tickAt = list ?? [];
+      paintTicks();
+    },
     set(i, n) {
+      if (n !== total) {
+        total = n;
+        paintTicks();
+      }
       total = n;
       index = i;
       if (!dragging) paint(i);

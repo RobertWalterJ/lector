@@ -131,10 +131,10 @@ export function createHistory(idb = globalThis.indexedDB) {
       return (await tx('readonly', (s) => s.get(id))) ?? null;
     },
     /** Adds or refreshes an item. Returns its id. */
-    async save({ kind, url = '', title, source = '', blocks, position = 0, sentences = 0, notes = null, cover = '', origin = '' }, now = Date.now()) {
+    async save({ kind, url = '', title, source = '', blocks, position = 0, sentences = 0, notes = null, cover = '', origin = '', pdf = null }, now = Date.now()) {
       const id = itemKey({ kind, url, blocks });
       const old = await this.get(id);
-      const item = { id, kind, url, title, source, blocks, position: old?.position ?? position, sentences, ...(notes ? { notes } : {}), ...((cover || old?.cover) ? { cover: cover || old.cover } : {}), ...((origin || old?.origin) ? { origin: origin || old.origin } : {}), addedAt: old?.addedAt ?? now, openedAt: now };
+      const item = { id, kind, url, title, source, blocks, position: old?.position ?? position, sentences, ...(notes ? { notes } : {}), ...((cover || old?.cover) ? { cover: cover || old.cover } : {}), ...((origin || old?.origin) ? { origin: origin || old.origin } : {}), ...((pdf || old?.pdf) ? { pdf: pdf || old.pdf } : {}), ...(old?.view ? { view: old.view } : {}), ...(typeof old?.academic === 'boolean' ? { academic: old.academic } : {}), addedAt: old?.addedAt ?? now, openedAt: now };
       await tx('readwrite', (s) => s.put(item));
       await this.list(now);
       return id;

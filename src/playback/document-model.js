@@ -8,6 +8,12 @@ import { splitSentences } from './sentences.js';
  * @typedef {{blockIndex: number, blockId: number, start: number, end: number, text: string, indexInBlock: number}} Sentence
  */
 
+function wholeText(text) {
+  const start = text.length - text.trimStart().length;
+  const end = text.trimEnd().length;
+  return end > start ? [{ start, end }] : [];
+}
+
 export function buildDocument(blocks, meta = {}) {
   /** @type {Sentence[]} */
   const sentences = [];
@@ -15,7 +21,9 @@ export function buildDocument(blocks, meta = {}) {
   let totalChars = 0;
   blocks.forEach((b, blockIndex) => {
     firstSentenceOfBlock.push(sentences.length);
-    splitSentences(b.text).forEach((s, indexInBlock) => {
+    // A heading is read as one unit: "3. Entrenching Municipalities…" must not split after "3.".
+    const parts = b.type === 'heading' ? wholeText(b.text) : splitSentences(b.text);
+    parts.forEach((s, indexInBlock) => {
       const text = b.text.slice(s.start, s.end);
       sentences.push({ blockIndex, blockId: b.id, start: s.start, end: s.end, text, indexInBlock });
       totalChars += text.length;
