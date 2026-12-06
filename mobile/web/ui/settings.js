@@ -68,6 +68,7 @@ export function createSettings(cb) {
     scroll);
   const status = h('p', { class: 'fine settings-status', attrs: { role: 'status', 'aria-live': 'polite' } });
   let booksRow = null;
+  let unsubUpdates = null;
 
   function build() {
     let prefs = cb.getPrefs();
@@ -174,10 +175,54 @@ export function createSettings(cb) {
             restoreInput,
             booksRow),
           status),
+        updatesSection(),
         section('About',
           h('p', { class: 'about-text', text: 'Everything stays on this phone. No accounts, no tracking. The network is used only for a page or PDF link you send, the voice download, and Google Play Books if you connect it.' }),
           h('p', { class: 'about-meta' }, h('span', { text: `Lector ${cb.version}` }), ' ', h('button', { class: 'btn-text', attrs: { type: 'button' }, text: 'Licences', on: { click: () => cb.onLicences() } }))),
       ));
+  }
+
+  /** The Updates section, repainted whenever the updater's state changes. Empty where there is no native updater. */
+  function updatesSection() {
+    unsubUpdates?.();
+    unsubUpdates = null;
+    const u = cb.updater;
+    if (!u?.supported) return null;
+    const box = h('div', { class: 'updates' });
+    const paint = () => {
+      const st = u.state();
+      const kids = [h('p', { class: 'about-meta', text: `Lector ${cb.version}${st.build ? `, build ${st.build}` : ''}` })];
+      if (st.token === false) {
+        const field = h('input', { class: 'search-field boxed', attrs: { type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'GitHub pass', placeholder: 'GitHub pass' } });
+        kids.push(
+          h('p', { class: 'about-text', text: 'Lector checks its private GitHub page for new versions. Paste your read-only GitHub pass once.' }),
+          field,
+          h('button', { class: 'btn btn-secondary btn-block', attrs: { type: 'button' }, text: 'Save', on: { click: async () => { const ok = await u.saveToken(field.value); if (ok) field.value = ''; } } }));
+      } else if (st.token) {
+        const busy = st.busy !== '';
+        kids.push(
+          h('p', { class: 'about-text', text: 'Connected.' }),
+          h('button', { class: 'btn btn-secondary btn-block', attrs: { type: 'button', disabled: busy }, text: st.busy === 'checking' ? 'Checking…' : 'Check for updates', on: { click: async () => { const found = await u.check(); if (!found && !u.state().error) say('Lector is up to date.'); } } }),
+          h('div', { class: 'set-list' }, h('div', { class: 'set-row' },
+            h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: 'Check automatically' }), h('span', { class: 'action-detail', text: 'At most once a day, when Lector opens.' })),
+            switchControl({ label: 'Check automatically', value: u.auto(), onChange: (v) => u.setAuto(v) }))),
+          h('button', { class: 'btn-text', attrs: { type: 'button' }, text: 'Forget the pass', on: { click: () => u.forget() } }));
+      }
+      if (st.update) {
+        const pct = st.progress;
+        kids.push(h('div', { class: 'update-card' },
+          h('p', { class: 'about-text', text: `A new version of Lector is ready (build ${st.update.build}).` }),
+          h('button', { class: 'btn btn-primary btn-block', attrs: { type: 'button', disabled: st.busy !== '' }, text: st.busy === 'installing' ? (typeof pct === 'number' ? `Downloading ${pct}%` : 'Downloading…') : 'Install', on: { click: () => cb.onInstallUpdate() } })));
+      }
+      if (st.error) kids.push(h('p', { class: 'fine update-error', attrs: { role: 'alert' }, text: st.error }));
+      box.replaceChildren(...kids);
+    };
+    const say = (m) => { status.textContent = m; };
+    unsubUpdates = u.subscribe(paint);
+    paint();
+    u.loadInfo();
+    u.refreshToken();
+    return section('Updates', box);
   }
 
   function paintBooksRow() {

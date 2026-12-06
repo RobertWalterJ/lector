@@ -292,3 +292,13 @@ Robert asked that Lector never disturb a protected book or lock him out of one t
 ## Release signing (December 2026)
 
 Releases are signed with Robert's own key, kept only as the GitHub secrets `LECTOR_KEYSTORE_BASE64` and `LECTOR_KEYSTORE_PASSWORD` (alias `lector`), with his backup copy kept privately. The debug key in the repository stays for local test builds only. CI publishes a GitHub Release (which Obtainium follows) only when the release key is present, so a debug-signed build can never reach the phone as an update.
+
+## Self-update from GitHub (December 2026)
+
+Lector can update itself from its private repository, so new builds reach the phone without a separate app.
+
+- **One new network host.** `api.github.com`, plus the file storage host GitHub redirects downloads to, used only to check for a newer release and to download it. Nothing about the user or their library is sent.
+- **The pass stays native.** The read-only GitHub token is saved in the app's private storage (`lector-updater` preferences) by a native plugin. The web layer hands it over once and never reads it back. The redirect to file storage is followed without the token.
+- **Checks are quiet.** At most one automatic check a day when the app opens, switchable in Settings. A failed automatic check shows nothing.
+- **Signature first.** Before the installer is shown, the downloaded file must have Lector's package name, the same signing key as the installed app and a higher version code. Otherwise it is deleted and nothing is installed.
+- **Android has the final say.** Lector only hands the file to the system installer, which asks the user and can refuse. The user must allow "install unknown apps" for Lector once.

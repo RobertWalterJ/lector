@@ -70,6 +70,7 @@ export function createLibrary(cb) {
 
   // ---- body
   const cont = h('div', { class: 'continue-slot' });
+  const updateBar = h('div', { class: 'update-banner', attrs: { role: 'status', hidden: true } });
   const tabEls = new Map();
   const tabs = h('div', { class: 'tabs', attrs: { role: 'tablist', 'aria-label': 'Filter the library' } });
   for (const t of TABS) {
@@ -84,7 +85,7 @@ export function createLibrary(cb) {
   const empty = h('div', { class: 'empty', attrs: { hidden: true } });
   const booksPanel = h('div', { class: 'books', attrs: { hidden: true } });
   const fine = h('p', { class: 'fine', attrs: { hidden: true } });
-  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, cont, tabs, tools, list, empty, booksPanel, fine));
+  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, updateBar, cont, tabs, tools, list, empty, booksPanel, fine));
 
   const fab = h('button', { class: 'fab', attrs: { type: 'button' }, on: { click: () => { haptic(6); cb.onAdd(); } } }, icon('plus', 24), h('span', { text: 'Add' }));
   const mini = createMiniPlayer(cb.onMini);
@@ -404,6 +405,18 @@ export function createLibrary(cb) {
       gone.forEach((id) => selected.delete(id));
       if (selecting && !selected.size) endSelect();
       else paintList();
+    },
+    /** Shows or hides the "new version" banner. `u` is the updater's state, `visible` whether it is not dismissed. */
+    setUpdate(u, visible) {
+      const show = Boolean(u?.update) && visible;
+      updateBar.hidden = !show;
+      if (!show) return updateBar.replaceChildren();
+      const installing = u.busy === 'installing';
+      const text = installing ? (typeof u.progress === 'number' ? `Downloading ${u.progress}%` : 'Downloading…') : (u.error || 'A new version of Lector is ready.');
+      updateBar.replaceChildren(
+        h('span', { class: 'update-text', text }),
+        h('button', { class: 'btn-text', attrs: { type: 'button', disabled: installing }, text: 'Install', on: { click: () => cb.onInstallUpdate?.() } }),
+        h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Dismiss', disabled: installing }, on: { click: () => cb.onDismissUpdate?.() } }, icon('x', 20)));
     },
     setSort(s) { sort = s; paintSort(); paintList(); },
     setBooksConnected(on, { show = false } = {}) {

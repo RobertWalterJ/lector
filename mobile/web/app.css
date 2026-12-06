@@ -457,3 +457,11 @@ button.action-row:disabled { opacity: .4; }
 @media (prefers-reduced-motion: reduce) {
   .screen-reader .bar, .screen-reader .transport { transition: none !important; }
 }
+
+/* Updates */
+.update-banner { display: flex; align-items: center; gap: 4px; margin: 8px 0 0; padding: 4px 4px 4px 16px; border-radius: var(--r-control); background: var(--panel); border: 1px solid var(--border); }
+.update-banner[hidden] { display: none; }
+.update-text { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; color: var(--ink-900); }
+.updates { display: grid; gap: 12px; }
+.updates .search-field.boxed { min-height: 48px; }
+.update-error { margin: 0; text-align: left; color: var(--ink-900); }

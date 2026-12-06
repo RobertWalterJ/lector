@@ -31,6 +31,7 @@ import { academicRules } from './lib/academic.js';
 import { findInDocument } from './lib/search.js';
 import { createGoogleBooks } from './lib/google-books.js';
 import { Clipboard } from '@capacitor/clipboard';
+import { createUpdater } from './lib/updates.js';
 import { createLibrary } from './ui/library.js';
 import { createReader } from './ui/reader.js';
 import { closeTop, hasSheet } from './ui/sheet.js';
@@ -46,6 +47,7 @@ import { toast } from './ui/toast.js';
 const ShareIn = registerPlugin('ShareIn');
 const FileIn = registerPlugin('FileIn'); // native only: a file shared from another app
 const GoogleAuth = registerPlugin('GoogleAuth'); // native only: Google sign-in for Play Books
+const Updater = registerPlugin('Updater'); // native only: self-update from the private GitHub page
 const native = Capacitor.isNativePlatform();
 const quiet = (fn) => {
   try {
@@ -118,7 +120,10 @@ const phoneDark = matchMedia('(prefers-color-scheme: dark)');
 const shownPrefs = () => effectivePrefs(prefs, phoneDark.matches);
 
 // ---- screens ----------------------------------------------------------------------------------
+const updater = createUpdater({ plugin: native ? Updater : null });
 const library = createLibrary({
+  onInstallUpdate: () => updater.install(),
+  onDismissUpdate: () => updater.dismiss(),
   onOpen: (id) => openRecent(id),
   onRemove: (ids) => removeItems(ids),
   onAdd: () => openAdd(),
@@ -168,6 +173,8 @@ const surface = new ReadingSurface(reader.reading);
 surface.onAwayChange((away) => reader.setAway(away));
 
 const settings = createSettings({
+  updater,
+  onInstallUpdate: () => updater.install(),
   version: typeof __LECTOR_VERSION__ === 'string' ? __LECTOR_VERSION__ : 'dev',
   getPrefs: () => prefs,
   onPrefs: (patch) => applyPrefsPatch(patch),
@@ -1190,6 +1197,8 @@ books.isConnected().then((on) => {
   settings.refreshBooks();
 }).catch(() => {});
 takeShared();
+updater.subscribe((st) => library.setUpdate(st, updater.bannerVisible()));
+quiet(() => updater.checkOnStartup());
 
 // A small hook for screenshots and manual testing in a desktop browser only.
 if (!native) {
