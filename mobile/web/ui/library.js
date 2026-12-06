@@ -244,13 +244,13 @@ export function createLibrary(cb) {
   function continueCard(it) {
     const pct = pctOf(it);
     return h('div', { class: 'continue' },
-      h('button', { class: 'continue-open', attrs: { type: 'button', 'aria-label': `Continue reading ${it.title || 'Untitled'}, ${pct} percent read` }, on: { click: () => cb.onOpen(it.id) } },
+      h('button', { class: 'continue-open', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Continue reading ${it.title || 'Untitled'}, ${pct} percent read` }, on: { click: () => cb.onOpen(it.id) } },
         h('span', { class: 'label', text: 'Continue' }),
         h('span', { class: 'continue-title', text: it.title || 'Untitled' }),
         h('span', { class: 'continue-meta', text: metaOf(it) }),
         h('span', { class: 'bar-track', attrs: { 'aria-hidden': 'true' } }, h('span', { attrs: { style: `width:${pct}%` } })),
       ),
-      h('button', { class: 'play-btn continue-play', attrs: { type: 'button', 'aria-label': `Play ${it.title || 'Untitled'}` }, on: { click: () => { haptic(6); cb.onOpen(it.id); } } }, icon('play', 26)),
+      h('button', { class: 'play-btn continue-play', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Play ${it.title || 'Untitled'}` }, on: { click: () => { haptic(6); cb.onOpen(it.id); } } }, icon('play', 26)),
     );
   }
 
@@ -261,6 +261,7 @@ export function createLibrary(cb) {
     const main = h('button', {
       class: 'lib-open',
       attrs: { type: 'button', ...(selecting ? { role: 'checkbox', 'aria-checked': String(isSel) } : {}) },
+      data: selecting ? {} : { sound: 'none' }, // opening a document has its own sound
     },
     selecting ? h('span', { class: `check${isSel ? ' on' : ''}`, attrs: { 'aria-hidden': 'true' } }, isSel ? icon('check', 18) : null) : null,
     tile(it),

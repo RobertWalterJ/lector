@@ -262,6 +262,8 @@ export class PlaybackController {
         if (gen !== this.#gen) return;
         const cur = sentences[this.#index];
         const next = sentences[this.#index + 1];
+        // The voice has just finished this sentence: a quiet moment, before any pause and the next sentence.
+        if (next) this.#emit('sentence-end', { index: this.#index, sentence: cur, next, nextIndex: this.#index + 1 });
         if (!next) {
           this.#finished = true;
           this.#setState(STATES.IDLE);

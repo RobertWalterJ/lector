@@ -14,7 +14,7 @@ import { PACING, SPEED } from '../../src/constants.js';
 import { PlaybackController, STATES } from '../../src/playback/controller.js';
 import { buildDocument, charsRemaining, formatTimeLeft, sentenceAt } from '../../src/playback/document-model.js';
 import { ReadingSurface } from '../../src/reader/reading-surface.js';
-import { compileRules } from '../../src/pronunciation/dictionary.js';
+import { applyPronunciations, compileRules } from '../../src/pronunciation/dictionary.js';
 import { blocksFromText } from '../../src/extractor/blocks.js';
 import general from '../../src/pronunciation/packs/general.json';
 import { NativeTtsEngine } from './lib/native-tts-engine.js';
@@ -46,6 +46,9 @@ import { openSearchSheet } from './ui/search-sheet.js';
 import { openNotesSheet, openNoteEditor } from './ui/notes-sheet.js';
 import { openQuickSheet } from './ui/quick-sheet.js';
 import { toast } from './ui/toast.js';
+import { haptic } from './ui/controls.js';
+import { pageChanged, skipsIn } from './lib/sound-cues.js';
+import { sound } from './lib/sound.js';
 
 const ShareIn = registerPlugin('ShareIn');
 const FileIn = registerPlugin('FileIn'); // native only: a file shared from another app
@@ -112,7 +115,8 @@ let booksConnected = false;
 let pageMap = buildPageMap(null); // which page each sentence is on (PDFs only)
 let pagesFor = null; // the library item whose PDF the page view holds
 
-const rebuildRules = () => loadRules(prefs, academic).then((r) => controller.setRules(r));
+let activeRules = null; // the compiled rules the controller reads with, to spot what academic mode skips
+const rebuildRules = () => loadRules(prefs, academic).then((r) => { activeRules = r; controller.setRules(r); });
 rebuildRules();
 
 engine.pickVoice(prefs.voiceURI).then((v) => {
@@ -139,7 +143,7 @@ const library = createLibrary({
     library.setSort(sort);
   },
   onMini: {
-    onToggle: () => controller.togglePlayPause(),
+    onToggle: () => { controller.togglePlayPause(); playPauseSound(); },
     onOpen: () => showReader(),
     onClose: () => closeMini(),
   },
@@ -161,6 +165,7 @@ const reader = createReader({
   onPlay: () => {
     if (finished) finished = false;
     controller.togglePlayPause();
+    playPauseSound();
   },
   onPrev: () => { controller.previous(); sectionTip(); },
   onNext: () => { controller.next(); sectionTip(); },
@@ -369,6 +374,8 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
     await rebuildRules();
     if (token !== openToken) return;
   }
+  headStarts = new Set(sectionStarts(doc));
+  sound.play('open');
   surface.clear();
   reader.pages.close();
   pagesFor = null;
@@ -705,14 +712,37 @@ controller.on('position', (d) => {
   if (sleep?.section !== undefined && d.index >= sleep.section) {
     controller.pause();
     clearSleep();
+    sound.play('sleep');
     toast('Paused at the end of the section.');
   }
   if (view !== 'reader') paintMini();
 });
 controller.on('word', (w) => surface.setWord(w, prefs.wordHighlight));
+
+// ---- sound: reading cues -------------------------------------------------------------------------
+// The voice is silent between two sentences, so cues are played there, at a reduced level (lib/sound.js).
+let headStarts = new Set(); // sentence indexes where a heading starts
+const isActive = () => controller.state === STATES.PLAYING || controller.state === STATES.PREPARING;
+/** After the transport button: it now says what the press did. */
+function playPauseSound() {
+  try { sound.play(isActive() ? 'play' : 'pause'); } catch { /* sound never breaks the app */ }
+}
+controller.on('sentence-end', ({ index, next, nextIndex }) => {
+  try {
+    const cfg = sound.config();
+    if (cfg.mode === 'off') return;
+    sound.boundary({
+      nextIsHeading: headStarts.has(nextIndex),
+      pageChanged: cfg.mode === 'full' && pageChanged(pageMap.pageOfSentence, index, nextIndex),
+      skipped: cfg.mode === 'full' && cfg.skipTick && academic && skipsIn(next.text, activeRules, applyPronunciations),
+    });
+  } catch { /* sound never breaks the app */ }
+});
 controller.on('state', (s) => {
   paintTransport();
   const on = s === STATES.PLAYING || s === STATES.PREPARING;
+  sound.setSpeaking(s === STATES.PLAYING);
+  sound.hold('reading', on);
   quiet(() => (on ? KeepAwake.keepAwake() : KeepAwake.allowSleep()));
   if (!on) flushPosition();
   if (s === STATES.IDLE && view !== 'reader') keepAlive = false;
@@ -723,11 +753,13 @@ controller.on('finished', () => {
   paintTransport();
   flushPosition();
   clearSleep();
+  sound.play('finish');
   reader.announce('Finished reading.');
   paintMini();
 });
 controller.on('needs-gesture', () => toast('Tap play to start.'));
 controller.on('error', ({ code }) => {
+  sound.play('error');
   toast(code === 'voice-unavailable' ? 'No voice is available. Install one in Android Settings, then come back.' : "Couldn't read aloud just now. Try again.");
 });
 
@@ -849,7 +881,7 @@ reader.reading.addEventListener('pointerdown', (e) => {
     const i = sentenceUnder(pressFrom.x, pressFrom.y);
     if (i === null) return;
     pressed = true;
-    try { navigator.vibrate?.(10); } catch { /* no haptics */ }
+    haptic(10);
     openSentenceActions(i);
   }, 520);
 });
@@ -908,6 +940,7 @@ function openSentenceActions(i) {
     try {
       await notes.addHighlight(currentId, { start: s.start, end: s.end, text: s.text, note, sentence: i });
       paintMarks();
+      sound.play(note ? 'note' : 'highlight');
       toast(note ? 'Highlight and note saved.' : 'Highlighted.');
     } catch {
       toast("Couldn't save that.");
@@ -983,6 +1016,7 @@ async function addBookmark() {
   const label = headingFor(i) || (s.text.length > 70 ? `${s.text.slice(0, 67)}…` : s.text);
   try {
     await notes.addBookmark(currentId, { sentence: i, label });
+    sound.play('bookmark');
     toast('Bookmark added.');
   } catch {
     toast("Couldn't save that.");
@@ -1056,6 +1090,7 @@ function setSleep(minutes) {
   sleepTimer = setTimeout(() => {
     controller.pause();
     clearSleep();
+    sound.play('sleep');
     toast('Sleep timer finished.');
   }, minutes * 60_000);
   toast(`Will pause in ${minutes} minutes.`);
@@ -1115,6 +1150,7 @@ async function saveForLater(input) {
     return;
   }
   await refreshLibrary();
+  sound.play('saved');
   toast('Saved to your library.');
   if (idle) setTimeout(() => quiet(() => App.minimizeApp()), 1200);
 }
@@ -1167,9 +1203,11 @@ async function removeItems(ids, { leave = false } = {}) {
   }
   await refreshLibrary();
   const n = gone.length;
+  sound.play('delete');
   toast(n === 1 ? 'Removed from your library.' : `Removed ${n} items.`, {
     label: 'Undo',
     onAction: async () => {
+      sound.play('undo');
       for (const it of gone) await history.restore(it).catch(() => {});
       refreshLibrary();
     },
@@ -1354,7 +1392,13 @@ books.isConnected().then((on) => {
   settings.refreshBooks();
 }).catch(() => {});
 takeShared();
-updater.subscribe((st) => library.setUpdate(st, updater.bannerVisible()));
+let updateHeard = null;
+updater.subscribe((st) => {
+  library.setUpdate(st, updater.bannerVisible());
+  const build = st.update?.build ?? null;
+  if (build && build !== updateHeard) sound.play('update');
+  updateHeard = build;
+});
 quiet(() => updater.checkOnStartup());
 
 // A small hook for screenshots and manual testing in a desktop browser only.

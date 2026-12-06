@@ -3,6 +3,7 @@
 // the thumb names the heading you would land in. The position commits when the finger lifts.
 import { h } from '../../../src/shared/dom.js';
 import { haptic } from './controls.js';
+import { sound } from '../lib/sound.js';
 
 /** @param {{onSeek: (index: number) => void, previewFor: (index: number) => string}} cb */
 export function createScrubber(cb) {
@@ -48,6 +49,13 @@ export function createScrubber(cb) {
   };
   function move(i) {
     if (i !== dragIndex) {
+      // A tick as the thumb crosses a heading, pitched by how far along the headings it is.
+      if (dragIndex >= 0) {
+        const lo = Math.min(dragIndex, i);
+        const hi = Math.max(dragIndex, i);
+        const n = tickAt.filter((t) => t > 0 && t > lo && t <= hi);
+        if (n.length) sound.play('detent', tickAt.filter((t) => t > 0 && t <= hi).length, { scrub: true });
+      }
       dragIndex = i;
       if (i % 12 === 0) haptic(3);
     }

@@ -4,6 +4,7 @@ import { h } from '../../../src/shared/dom.js';
 import { PACING, READER, SPEED } from '../../../src/constants.js';
 import { applyReadingStyle } from '../../../src/reader/reading-surface.js';
 import { LETTER_SPACING, wordSpacingFor } from '../lib/prefs.js';
+import { LAB, VOLS, sound } from '../lib/sound.js';
 import { detent, segmented, switchControl } from './controls.js';
 import { icon } from './icons.js';
 import { PAGE_OPTIONS, section } from './quick-sheet.js';
@@ -150,6 +151,7 @@ export function createSettings(cb) {
 
     booksRow = h('div', {});
     paintBooksRow();
+    const soundBox = soundSection();
 
     scroll.replaceChildren(
       h('div', { class: 'column' },
@@ -178,11 +180,62 @@ export function createSettings(cb) {
             restoreInput,
             booksRow),
           status),
+        soundBox,
         updatesSection(),
         section('About',
           h('p', { class: 'about-text', text: 'Everything stays on this phone. No accounts, no tracking. The network is used only for a page or PDF link you send, the voice download, and Google Play Books if you connect it.' }),
           h('p', { class: 'about-meta' }, h('span', { text: `Lector ${cb.version}` }), ' ', h('button', { class: 'btn-text', attrs: { type: 'button' }, text: 'Licences', on: { click: () => cb.onLicences() } }))),
       ));
+  }
+
+  /** The Sound section: mode, volume, the reading room, the skipped-citation tick, vibration and the Sound lab. */
+  function soundSection() {
+    const HINT = {
+      full: 'Every sound, and a quiet room tone if you switch it on. While the voice speaks, only soft reading cues play.',
+      simple: 'Clean ticks and chimes only. No textures, no room tone.',
+      off: 'Silent.',
+    };
+    const hint = h('p', { class: 'view-note', text: HINT[sound.mode()] });
+    const labNote = h('p', { class: 'view-note', text: 'Sound is off. Choose Full or Simple to hear these.', attrs: { hidden: sound.mode() !== 'off' } });
+    const mode = segmented({
+      label: 'Sound',
+      options: [{ value: 'full', label: 'Full' }, { value: 'simple', label: 'Simple' }, { value: 'off', label: 'Off' }],
+      value: sound.mode(),
+      onChange: (v) => { sound.set({ mode: v }); hint.textContent = HINT[v]; labNote.hidden = v !== 'off'; },
+    });
+    const volText = (i) => (i === 1 ? 'Quiet' : i === VOLS.length ? 'Louder' : `Level ${i}`);
+    const vol = detent({
+      label: 'Sound volume',
+      min: 1, max: VOLS.length, step: 1, value: sound.volume() + 1, format: volText,
+      onChange: (v) => sound.set({ vol: v - 1 }),
+    });
+    const row = (label, detail, key) => h('div', { class: 'set-row' },
+      h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: label }), detail ? h('span', { class: 'action-detail', text: detail }) : null),
+      switchControl({ label, value: sound.config()[key], onChange: (v) => sound.set({ [key]: v }) }));
+    const variants = [['room', 'Reading room'], ['rain', 'Rain'], ['fire', 'Fireplace']];
+    const variant = segmented({
+      label: 'Room tone',
+      options: variants.map(([value, label]) => ({ value, label })),
+      value: sound.config().roomVariant,
+      onChange: (v) => { sound.set({ roomVariant: v }); if (sound.config().room) sound.play('scape', undefined, { force: true }); },
+    });
+    const lab = h('details', { class: 'sound-lab' },
+      h('summary', { class: 'set-sub sound-lab-sum', text: 'Sound lab' }),
+      labNote,
+      ...LAB.map((s) => h('div', { class: 'set-row' },
+        h('span', { class: 'action-text' },
+          h('span', { class: 'action-label' }, s.label, s.full ? h('span', { class: 'tag', text: 'Full only' }) : null),
+          h('span', { class: 'action-detail', text: s.desc })),
+        h('button', { class: 'icon-btn', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Play ${s.label}` }, on: { click: () => sound.play(s.id, s.id === 'detent' ? 3 : undefined, { force: true }) } }, icon('play', 22)))));
+    return section('Sound',
+      mode, hint,
+      h('p', { class: 'set-sub', text: 'Volume' }), h('div', { class: 'scale-row' }, vol),
+      h('div', { class: 'set-list' },
+        row('Reading room', 'A very quiet room tone while the voice reads. Full only.', 'room'),
+        h('div', { attrs: { style: 'padding:10px 0' } }, variant),
+        row('Mark skipped citations with a tick', 'A faint tick where academic mode skips something. Full only.', 'skipTick'),
+        row('Vibration', 'A light buzz with presses and saves.', 'vibration')),
+      lab);
   }
 
   /** The Updates section, repainted whenever the updater's state changes. Empty where there is no native updater. */

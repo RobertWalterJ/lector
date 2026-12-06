@@ -2,9 +2,11 @@
 // Small controls: segmented choice, detent scale, switch. Each returns an element with a
 // `set(value)` method so the owner can keep it in step with the saved preferences.
 import { h } from '../../../src/shared/dom.js';
+import { sound } from '../lib/sound.js';
 
 export function haptic(ms) {
   try {
+    if (!sound.vibrationOn()) return;
     navigator.vibrate?.(ms);
   } catch {
     /* no haptics here */
@@ -80,6 +82,7 @@ export function detent({ label, min, max, step, value, format, onChange }) {
     paint(i);
     haptic(4);
     onChange(valueOf(i));
+    sound.play('detent', i); // after onChange, so a volume scale answers at its new volume
   }
   const fromPointer = (e) => {
     const r = el.getBoundingClientRect();
