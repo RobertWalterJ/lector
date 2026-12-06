@@ -10,6 +10,7 @@ import { detent, segmented, switchControl } from './controls.js';
 import { icon } from './icons.js';
 import { PAGE_OPTIONS, section } from './quick-sheet.js';
 import { openSheet } from './sheet.js';
+import { openAboutLector } from './about-lector.js';
 
 let names = null;
 function languageName(lang) {
@@ -175,6 +176,7 @@ export function createSettings(cb) {
           h('p', { class: 'set-sub', text: 'Speed' }), speed,
           h('div', { class: 'set-list' },
             switchRow('Underline each word', 'Follow the voice word by word.', 'wordHighlight'),
+            switchRow('Play Up next automatically', 'When an item ends, start the next one in your Up next list.', 'upNextAuto'),
             switchRow('Academic mode for PDFs', 'Skips citations, bracketed numbers and web addresses while reading.', 'academicPdf')),
           h('p', { class: 'set-sub', text: 'Open PDFs and books as' }), pdfView,
           h('p', { class: 'view-note', text: 'Pages shows the real page when the file is saved on this phone. You can switch any time in the Aa menu.' }),
@@ -200,6 +202,7 @@ export function createSettings(cb) {
         updatesSection(),
         section('About',
           h('p', { class: 'about-text', text: 'Everything stays on this phone. No accounts, no tracking. The network is used only for a page or PDF link you send, and natural voice downloads (checked before use).' }),
+          h('div', { class: 'set-list' }, buttonRow('book', 'Why the name Lector', 'A short story', () => openAboutLector())),
           h('p', { class: 'about-meta' }, h('span', { text: `Lector ${cb.version}` }), ' ', h('button', { class: 'btn-text', attrs: { type: 'button' }, text: 'Licences', on: { click: () => cb.onLicences() } }))),
       ));
   }

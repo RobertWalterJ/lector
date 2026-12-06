@@ -265,6 +265,10 @@ h2.block, h3.block, h4.block, h5.block, h6.block { font-size: 1.15em; font-weigh
 .switch[aria-checked="true"] .switch-knob { transform: translateX(20px); background: #fff; }
 
 .about-text { margin: 0 0 8px; color: var(--ink-600); }
+.about-photo { margin: 0 0 16px; }
+.about-photo-img { display: block; width: 100%; height: auto; border-radius: var(--r-panel); background: var(--panel); }
+.about-caption { margin: 8px 2px 0; font-size: 13px; line-height: 1.4; color: var(--ink-600); }
+.about-story { margin: 0 0 14px; font-size: 17px; line-height: 1.55; color: var(--ink-900); }
 .about-meta { margin: 0; display: flex; align-items: center; gap: 8px; color: var(--ink-600); font-size: 15px; }
 .textview { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--ink-600); }
 
@@ -300,8 +304,9 @@ body:has(.mini:not([hidden])) .toast { bottom: calc(168px + var(--safe-b)); }
 .search-field.boxed { width: 100%; padding: 0 16px; border: 2px solid transparent; border-radius: var(--r-control); background: var(--panel); }
 .search-field.boxed:focus { border-color: var(--accent); background: #fff; }
 .sel-bar { padding-left: 4px; justify-content: flex-start; }
-.sel-count { flex: 1; font-size: 18px; font-weight: 700; padding-left: 4px; }
-.sel-remove { display: inline-flex; align-items: center; gap: 8px; color: var(--danger); text-decoration: none; font-weight: 700; margin-right: 4px; }
+.sel-count { flex: 1; min-width: 0; font-size: 16px; font-weight: 700; padding-left: 4px; white-space: nowrap; }
+.sel-bar .btn-text { flex: none; padding: 0 5px; font-size: 15px; white-space: nowrap; }
+.sel-remove { display: inline-flex; align-items: center; gap: 6px; color: var(--danger); text-decoration: none; font-weight: 700; margin-right: 2px; }
 
 .continue { display: flex; align-items: center; gap: 14px; margin: 4px 0 8px; padding: 16px 16px 16px 18px; border-radius: var(--r-panel); background: var(--panel); }
 .continue-open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; text-align: left; border-radius: var(--r-control); }
@@ -311,6 +316,17 @@ body:has(.mini:not([hidden])) .toast { bottom: calc(168px + var(--safe-b)); }
 .bar-track { display: block; height: 4px; margin-top: 8px; border-radius: 2px; background: var(--border); overflow: hidden; }
 .bar-track span { display: block; height: 100%; background: var(--accent); }
 .continue-play { flex: none; width: 56px; height: 56px; }
+
+.upnext { margin: 0 0 8px; padding: 12px 8px 6px 16px; border-radius: var(--r-panel); background: var(--panel); }
+.upnext .label { margin: 0 0 2px; }
+.upnext-list { list-style: none; margin: 0; padding: 0; }
+.upnext-row { display: flex; align-items: center; gap: 2px; min-height: 48px; }
+.upnext-num { flex: none; width: 22px; font-size: 14px; font-weight: 700; color: var(--ink-600); font-variant-numeric: tabular-nums; }
+.upnext-open { flex: 1; min-width: 0; min-height: 48px; display: flex; align-items: center; padding: 0 4px 0 0; border: 0; background: none; text-align: left; border-radius: var(--r-control); }
+.upnext-title { font-size: 16px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.upnext-btn { flex: none; min-width: 44px; min-height: 44px; width: 44px; height: 44px; color: var(--ink-600); }
+.upnext-btn:disabled { opacity: .3; }
+.upnext-more { margin: 0 0 2px -8px; }
 
 .tabs { display: flex; gap: 8px; margin: 14px -16px 0; padding: 4px 16px; overflow-x: auto; scrollbar-width: none; }
 .tabs::-webkit-scrollbar { display: none; }
@@ -574,7 +590,7 @@ input, select, textarea { min-width: 0; max-width: 100%; }
 .seg-swatches .seg { min-height: 48px; }
 .seg-swatches .seg-swatch { width: 22px; height: 22px; }
 .is-danger-text { color: #B3261E; }
-.sel-shelve { display: inline-flex; align-items: center; gap: 6px; }
+.sel-shelve { display: inline-flex; align-items: center; gap: 4px; }
 .tools-right { display: inline-flex; align-items: center; gap: 2px; }
 .view-btn { padding: 0 8px; }
 

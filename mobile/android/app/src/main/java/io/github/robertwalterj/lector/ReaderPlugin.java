@@ -250,8 +250,23 @@ public class ReaderPlugin extends Plugin {
 
     private void startPlaying(PluginCall call) {
         Context ctx = getContext();
-        ContextCompat.startForegroundService(ctx, new Intent(ctx, ReaderService.class).setAction(ReaderService.ACTION_START));
+        ReaderService running = ReaderService.instance;
+        // Already in the foreground (Up next carrying on with the screen off): do not ask Android to start it again.
+        if (running == null || !running.isForeground()) {
+            try {
+                ContextCompat.startForegroundService(ctx, new Intent(ctx, ReaderService.class).setAction(ReaderService.ACTION_START));
+            } catch (IllegalStateException e) {
+                // Refused from the background; the bound service still plays.
+            }
+        }
         withService(ReaderService::play);
+        call.resolve();
+    }
+
+    /** The web layer has an Up next item queued: when this document ends, stay in the foreground for a short while. */
+    @PluginMethod
+    public void holdOnEnd(PluginCall call) {
+        ReaderService.holdOnEnd = Boolean.TRUE.equals(call.getBoolean("on", false));
         call.resolve();
     }
 

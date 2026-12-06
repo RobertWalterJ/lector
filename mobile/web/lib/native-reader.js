@@ -140,6 +140,8 @@ export class NativeReader {
   #finished = false;
   #awaitingAudio = false;
   #wordsSeen = false;
+  #held = false; // the document that just ended had Up next behind it, so the service is still in the foreground
+  #chain = false; // an Up next item is queued: when this one ends, the service stays in the foreground for the hand-over
   #sampling = false; // a short voice sample is playing; the reading queue is not
   #listeners = new Map();
   #handles = [];
@@ -223,8 +225,21 @@ export class NativeReader {
     this.#invalidate();
   }
 
+  /**
+   * Tells the service an Up next item follows this one, so when this document ends it keeps the foreground
+   * notification and the wake lock for a short while. The next item can then start with the screen off.
+   */
+  setChain(on) {
+    const v = Boolean(on);
+    if (v === this.#chain) return;
+    this.#chain = v;
+    this.#run(() => this.#plugin.holdOnEnd?.({ on: v }));
+  }
+
   setDocument(doc, startIndex = 0) {
-    this.stop();
+    // Straight after the end of a document with Up next behind it, the service is kept alive for the next one.
+    this.stop({ keepService: this.#held && this.#finished });
+    this.#held = false;
     this.#doc = doc;
     this.#queue = null;
     this.#wordsSeen = false;
@@ -264,13 +279,13 @@ export class NativeReader {
     else this.play();
   }
 
-  stop() {
+  stop({ keepService = false } = {}) {
     const was = this.#loaded;
     this.#loaded = false;
     this.#awaitingAudio = false;
     this.#setState(STATES.IDLE);
     this.#emit('word', null);
-    if (was) this.#run(() => this.#plugin.stop());
+    if (was && !keepService) this.#run(() => this.#plugin.stop());
   }
 
   /** Sleep timer: fades the voice out, then pauses (the phone voice stops at the end of the sentence). */
@@ -433,6 +448,7 @@ export class NativeReader {
       if (this.#state === STATES.PLAYING || this.#state === STATES.PREPARING) this.#setState(STATES.PAUSED); // headphones, a call, the lock screen
     } else if (state === 'ended') {
       this.#finished = true;
+      this.#held = this.#chain;
       this.#awaitingAudio = false;
       this.#setState(STATES.IDLE);
       this.#emit('word', null);

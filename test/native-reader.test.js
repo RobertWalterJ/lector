@@ -30,6 +30,7 @@ class FakePlugin {
   async setVoice(o) { this.calls.push(['setVoice', o]); }
   async stop() { this.calls.push(['stop']); }
   async fadeOutAndPause(o) { this.calls.push(['fade', o]); }
+  async holdOnEnd(o) { this.calls.push(['holdOnEnd', o]); }
   async state() { return this.snapshot ?? { state: 'idle', index: 0 }; }
   async voices() { return { voices: [{ id: 'neural:kokoro-bella' }] }; }
   names() { return this.calls.map((c) => c[0]); }
@@ -345,6 +346,33 @@ describe('NativeReader', () => {
     r.on('voice-progress', (e) => seen.push(e.fraction));
     plugin.fire('voiceProgress', { id: 'neural:kokoro-bella', phase: 'download', done: 1, total: 2 });
     expect(seen).toEqual([0.45]);
+  });
+
+  it('with Up next behind it, the next document is loaded without stopping the service', async () => {
+    const { plugin, r, d } = make();
+    r.setChain(true);
+    r.setChain(true);
+    r.setDocument(d, 0);
+    r.play();
+    await tick();
+    plugin.fire('state', { state: 'ended' });
+    r.setDocument(d, 0);
+    r.play();
+    await tick();
+    expect(plugin.calls.filter((c) => c[0] === 'holdOnEnd')).toEqual([['holdOnEnd', { on: true }]]);
+    expect(plugin.names()).not.toContain('stop');
+    expect(plugin.calls.filter((c) => c[0] === 'load')).toHaveLength(2);
+  });
+
+  it('without Up next, a new document after the end still stops the service first', async () => {
+    const { plugin, r, d } = make();
+    r.setDocument(d, 0);
+    r.play();
+    await tick();
+    plugin.fire('state', { state: 'ended' });
+    r.setDocument(d, 0);
+    await tick();
+    expect(plugin.names()).toContain('stop');
   });
 
   it('a voice sample does not disturb the reading position or state, and play loads the queue again', async () => {

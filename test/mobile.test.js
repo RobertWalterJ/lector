@@ -7,7 +7,7 @@ import { interpretShared, firstWords, isPlayBooksShare } from '../mobile/web/lib
 import { articleFromHtml, fetchArticle, pdfNameOf, ArticleError } from '../mobile/web/lib/article.js';
 import { runPdfWorker } from '../mobile/web/lib/documents.js';
 import { NativeTtsEngine } from '../mobile/web/lib/native-tts-engine.js';
-import { prune, itemKey, normaliseUrl, createHistory, HISTORY, progressOf, filterItems, sortItems, searchItems } from '../mobile/web/lib/history.js';
+import { prune, itemKey, normaliseUrl, createHistory, HISTORY, progressOf, filterItems, sortItems, searchItems, shelfKindOf, BOOK_MIN_SENTENCES } from '../mobile/web/lib/history.js';
 import { loadPrefs, savePrefs, updatePrefs, PREFS_KEY, effectivePrefs, wordSpacingFor } from '../mobile/web/lib/prefs.js';
 import { CANCELED } from '../src/engines/speech-engine.js';
 
@@ -303,10 +303,23 @@ describe('library helpers', () => {
   it('works out progress, filters, sorts and searches', () => {
     expect(progressOf(items[0])).toBe(0.5);
     expect(progressOf(items[1])).toBe(0);
-    expect(filterItems(items, 'url').map((i) => i.id)).toEqual(['b']);
+    expect(filterItems(items, 'papers').map((i) => i.id)).toEqual(['a', 'b', 'c']);
+    expect(filterItems(items, 'books')).toEqual([]);
+    expect(filterItems(items, 'all')).toHaveLength(3);
     expect(sortItems(items, 'recent').map((i) => i.id)).toEqual(['b', 'a', 'c']);
     expect(sortItems(items, 'title').map((i) => i.id)).toEqual(['b', 'c', 'a']);
     expect(searchItems(items, 'cbc APPLE').map((i) => i.id)).toEqual(['b']);
+  });
+  it('shelves books and long documents as books, and everything else as papers', () => {
+    expect(shelfKindOf({ kind: 'document', book: { key: 'k', format: 'epub' }, sentences: 10 })).toBe('books');
+    expect(shelfKindOf({ kind: 'document', sentences: BOOK_MIN_SENTENCES })).toBe('books');
+    expect(shelfKindOf({ kind: 'document', sentences: BOOK_MIN_SENTENCES - 1 })).toBe('papers');
+    expect(shelfKindOf({ kind: 'url', sentences: 9000 })).toBe('papers');
+    expect(shelfKindOf({ kind: 'text' })).toBe('papers');
+    expect(shelfKindOf({ kind: 'document', sentences: 'junk' })).toBe('papers');
+    const mixed = [{ id: 'e', kind: 'document', book: { key: 'k' } }, { id: 'p', kind: 'document', sentences: 4000 }, { id: 'w', kind: 'url', sentences: 30 }];
+    expect(filterItems(mixed, 'books').map((i) => i.id)).toEqual(['e', 'p']);
+    expect(filterItems(mixed, 'papers').map((i) => i.id)).toEqual(['w']);
   });
   it('keeps everything when the age limit is off, and puts a removed item back', async () => {
     expect(prune([{ id: 'old', openedAt: 0 }], Date.now(), Infinity).keep).toHaveLength(1);

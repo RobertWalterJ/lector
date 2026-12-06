@@ -18,25 +18,26 @@ export function relativeDay(ts, now = Date.now()) {
 
 const TABS = [
   { id: 'all', label: 'All' },
-  { id: 'document', label: 'Documents' },
-  { id: 'url', label: 'Web' },
-  { id: 'text', label: 'Text' },
+  { id: 'papers', label: 'Papers' },
+  { id: 'books', label: 'Books' },
 ];
 const KIND_ICON = { document: 'file', url: 'globe', text: 'text' };
 const STATE_LABEL = { unread: 'Unread', reading: 'Reading', finished: 'Finished' };
 const VIEW_KEY = 'lector-library-view';
 const readView = () => { try { return localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list'; } catch { return 'list'; } };
 const EMPTY_FILTER = {
-  document: 'No documents yet. Tap Add to open a PDF, EPUB or Word file.',
-  url: 'No web pages yet. Share a page from Chrome, or paste a link.',
-  text: 'No pasted text yet.',
+  papers: 'No papers yet. Share a page from Chrome, paste a link, or add a PDF.',
+  books: 'No books yet. Tap Add to open an EPUB or a long PDF.',
 };
+const UP_NEXT_SHOWN = 5;
 
 /**
  * @param {{onOpen: (id: string) => void, onRemove: (ids: string[]) => void, onAdd: () => void, onSettings: () => void,
  *   onSort: (sort: string) => void, onMini: {onToggle: () => void, onOpen: () => void, onClose: () => void},
- *   onShelve?: (ids: string[]) => void, onNewShelf?: () => void, onManageShelf?: (id: string) => void }} cb
- *   The shelf callbacks are optional: without them the shelf chips are not shown.
+ *   onShelve?: (ids: string[]) => void, onNewShelf?: () => void, onManageShelf?: (id: string) => void,
+ *   onQueue?: (ids: string[]) => void, onUpNextMove?: (id: string, delta: number) => void, onUpNextRemove?: (id: string) => void }} cb
+ *   The shelf callbacks are optional: without them the shelf chips are not shown. The Up next callbacks are
+ *   optional too: onQueue adds the selected items to Up next; the other two reorder and remove in its list.
  */
 export function createLibrary(cb) {
   let items = [];
@@ -50,6 +51,8 @@ export function createLibrary(cb) {
   let shelves = { collections: [], byKey: new Map() };
   let shelfFilter = ''; // a collection id, or '' for all
   let stateFilter = ''; // 'unread' | 'reading' | 'finished' | ''
+  let upNext = []; // ids, in reading order
+  let upNextOpen = false; // showing all of them, not just the first few
 
   // ---- top bars
   const searchBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Search your library' }, on: { click: () => openSearch() } }, icon('search', 24));
@@ -60,6 +63,7 @@ export function createLibrary(cb) {
   const selBar = h('header', { class: 'bar sel-bar', attrs: { hidden: true } },
     h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Cancel selection' }, on: { click: () => endSelect() } }, icon('x', 24)),
     selCount,
+    cb.onQueue ? h('button', { class: 'btn-text sel-shelve', attrs: { type: 'button' }, on: { click: () => { const ids = [...selected]; endSelect(); cb.onQueue(ids); } } }, icon('queue', 20), h('span', { text: 'Up next' })) : null,
     cb.onShelve ? h('button', { class: 'btn-text sel-shelve', attrs: { type: 'button' }, on: { click: () => cb.onShelve([...selected]) } }, icon('shelf', 20), h('span', { text: 'Shelves' })) : null,
     h('button', { class: 'btn-text sel-remove', attrs: { type: 'button' }, on: { click: () => removeSelected() } }, icon('trash', 20), h('span', { text: 'Remove' })),
   );
@@ -74,6 +78,7 @@ export function createLibrary(cb) {
 
   // ---- body
   const cont = h('div', { class: 'continue-slot' });
+  const upNextSlot = h('div', { class: 'upnext-slot' });
   const updateBar = h('div', { class: 'update-banner', attrs: { role: 'status', hidden: true } });
   const tabEls = new Map();
   const tabs = h('div', { class: 'tabs', attrs: { role: 'tablist', 'aria-label': 'Filter the library' } });
@@ -91,7 +96,7 @@ export function createLibrary(cb) {
   const list = h('ul', { class: 'lib-list' });
   const empty = h('div', { class: 'empty', attrs: { hidden: true } });
   const fine = h('p', { class: 'fine', attrs: { hidden: true } });
-  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, updateBar, cont, tabs, shelfRow, stateRow, tools, list, empty, fine));
+  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, updateBar, cont, upNextSlot, tabs, shelfRow, stateRow, tools, list, empty, fine));
 
   const fab = h('button', { class: 'fab', attrs: { type: 'button' }, on: { click: () => { haptic(6); cb.onAdd(); } } }, icon('plus', 24), h('span', { text: 'Add' }));
   const mini = createMiniPlayer(cb.onMini);
@@ -146,7 +151,7 @@ export function createLibrary(cb) {
     topBar.hidden = selecting;
     selBar.hidden = !selecting;
     fab.hidden = selecting;
-    selCount.textContent = `${selected.size} selected`;
+    selCount.replaceChildren(String(selected.size), h('span', { class: 'visually-hidden', text: ' selected' }));
   }
   function removeSelected() {
     const ids = [...selected];
@@ -221,6 +226,7 @@ export function createLibrary(cb) {
     cont.replaceChildren();
     const last = sortItems(items, 'recent')[0];
     if (last && filter === 'all' && !query && !selecting) cont.append(continueCard(last));
+    paintUpNext();
     empty.hidden = shown.length > 0;
     tools.hidden = !items.length;
     tabs.hidden = !items.length;
@@ -289,6 +295,31 @@ export function createLibrary(cb) {
       ),
       h('button', { class: 'play-btn continue-play', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Play ${it.title || 'Untitled'}` }, on: { click: () => { haptic(6); cb.onOpen(it.id); } } }, icon('play', 26)),
     );
+  }
+
+  /** The Up next list under the Continue card: number, title, move up, move down, remove. */
+  function paintUpNext() {
+    upNextSlot.replaceChildren();
+    const byId = new Map(items.map((i) => [i.id, i]));
+    const ids = upNext.filter((id) => byId.has(id));
+    if (!ids.length || filter !== 'all' || query || selecting) return;
+    const shown = upNextOpen ? ids : ids.slice(0, UP_NEXT_SHOWN);
+    const more = ids.length - shown.length;
+    const btn = (ic, label, fn, disabled = false) => h('button', { class: 'icon-btn upnext-btn', attrs: { type: 'button', 'aria-label': label, disabled }, on: { click: () => { haptic(6); fn(); } } }, icon(ic, 20));
+    const rows = shown.map((id, n) => {
+      const title = byId.get(id).title || 'Untitled';
+      return h('li', { class: 'upnext-row' },
+        h('span', { class: 'upnext-num', text: String(n + 1), attrs: { 'aria-hidden': 'true' } }),
+        h('button', { class: 'upnext-open', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Open ${title}, number ${n + 1} in Up next` }, on: { click: () => cb.onOpen(id) } }, h('span', { class: 'upnext-title', text: title })),
+        btn('up', `Move ${title} up`, () => cb.onUpNextMove?.(id, -1), ids.indexOf(id) === 0),
+        btn('down', `Move ${title} down`, () => cb.onUpNextMove?.(id, 1), ids.indexOf(id) === ids.length - 1),
+        btn('x', `Remove ${title} from Up next`, () => cb.onUpNextRemove?.(id)));
+    });
+    upNextSlot.append(h('section', { class: 'upnext', attrs: { 'aria-label': 'Up next' } },
+      h('p', { class: 'label', text: 'Up next' }),
+      h('ol', { class: 'upnext-list' }, ...rows),
+      more > 0 ? h('button', { class: 'btn-text upnext-more', attrs: { type: 'button' }, text: `and ${more} more`, on: { click: () => { upNextOpen = true; paintUpNext(); } } }) : null,
+      upNextOpen && ids.length > UP_NEXT_SHOWN ? h('button', { class: 'btn-text upnext-more', attrs: { type: 'button' }, text: 'Show fewer', on: { click: () => { upNextOpen = false; paintUpNext(); } } }) : null));
   }
 
   function row(it) {
@@ -428,6 +459,12 @@ export function createLibrary(cb) {
     setShelves({ collections = [], records = [] } = {}) {
       shelves = { collections, byKey: new Map(records.map((r) => [r.itemKey, r])) };
       paintList();
+    },
+    /** The Up next ids, in order. */
+    setUpNext(ids) {
+      upNext = Array.isArray(ids) ? ids : [];
+      if (upNext.length <= UP_NEXT_SHOWN) upNextOpen = false;
+      paintUpNext();
     },
     clearSelection() { if (selecting) endSelect(); },
     setMini(s) {

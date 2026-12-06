@@ -61,11 +61,25 @@ export function progressOf(item) {
   return Math.min(1, Math.max(0, (Number(item.position) || 0) / (total - 1)));
 }
 
-export const FILTERS = Object.freeze(['all', 'document', 'url', 'text']);
+/** A document with at least this many sentences is shelved as a book (a long PDF, say), not a paper. */
+export const BOOK_MIN_SENTENCES = 2500;
 
-/** Library tabs that map to stored items: all, document, url (web), text. */
+export const FILTERS = Object.freeze(['all', 'papers', 'books']);
+
+/**
+ * Which shelf an item belongs on: 'books' for anything opened as a book (EPUB and the like), and for a
+ * document long enough to be one; 'papers' for everything else (web pages, pasted text, articles,
+ * shorter PDFs and Word files). Uses `sentences`, which the list keeps (the text itself it drops).
+ */
+export function shelfKindOf(item) {
+  if (item?.book) return 'books';
+  if (item?.kind === 'document' && (Number(item.sentences) || 0) >= BOOK_MIN_SENTENCES) return 'books';
+  return 'papers';
+}
+
+/** Library tabs: all, papers or books (see shelfKindOf). */
 export function filterItems(items, filter = 'all') {
-  return filter === 'all' ? [...items] : items.filter((i) => i.kind === filter);
+  return filter === 'papers' || filter === 'books' ? items.filter((i) => shelfKindOf(i) === filter) : [...items];
 }
 
 /** 'recent' = last opened first; 'title' = A to Z, ignoring case and accents. */

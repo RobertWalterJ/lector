@@ -22,6 +22,7 @@ import { NativeTtsEngine } from './lib/native-tts-engine.js';
 import { buildQueue, fromVoiceId, isNeuralVoice, pickController, toVoiceId } from './lib/native-reader.js';
 import { MAX_CLIP_MS, buildSpec, createExporter, estimateSpeechMs, exportErrorCopy, normalizeChapters, sentencesWithinLimit } from './lib/exporter.js';
 import { createShelves } from './lib/collections.js';
+import { createUpNext } from './lib/up-next.js';
 import { blobToCoverDataUrl, pdfCoverDataUrl } from './lib/covers.js';
 import { joinScans } from './lib/ocr.js';
 import { ocrBookPages } from './lib/comic-ocr.js';
@@ -108,6 +109,7 @@ const notes = createNotes();
 const docCache = createDocCache();
 const fileStore = createFileStore(); // the original PDFs, for Pages view
 const shelves = createShelves(); // collections, tags and reading state
+const upNext = createUpNext(); // the ordered reading list (ids), kept in localStorage
 let exporter = createExporter(native ? Exporter : null);
 const engine = new NativeTtsEngine(TextToSpeech); // lists the phone's voices, and reads in a browser preview
 // The native reader on the phone; the per-sentence controller in a browser or if the plugin is missing.
@@ -169,6 +171,9 @@ const library = createLibrary({
     onClose: () => closeMini(),
   },
   onShelve: (ids) => openShelves(ids),
+  onQueue: (ids) => queueItems(ids),
+  onUpNextMove: (id, delta) => { upNext.move(id, delta); paintUpNext(); },
+  onUpNextRemove: (id) => { upNext.remove(id); paintUpNext(); },
   onNewShelf: () => newShelf(),
   onManageShelf: (id) => manageShelf(id),
 });
@@ -301,14 +306,65 @@ async function refreshLibrary() {
   try {
     items = await history.list();
     libraryItems = items;
+    upNext.prune(new Set(items.map((i) => i.id))); // an item that is gone leaves Up next too
     library.refresh(items, { sort: prefs.librarySort });
   } catch {
     libraryItems = [];
     library.refresh([]);
   }
   refreshShelves();
+  paintUpNext();
   paintMini();
   syncShortcuts(items);
+}
+
+// ---- Up next ------------------------------------------------------------------------------------
+/** Shows the list in the Library, and tells the native reader whether something follows the open item. */
+function paintUpNext() {
+  library.setUpNext(upNext.list());
+  syncChain();
+}
+function syncChain() {
+  controller.setChain?.(Boolean(currentId && upNext.nextAfter(currentId)));
+}
+function queueItems(ids) {
+  let added = 0;
+  for (const id of ids) if (!upNext.has(id)) { upNext.add(id); added++; }
+  paintUpNext();
+  toast(!added ? 'Already in Up next.' : added === 1 ? 'Added to Up next.' : `Added ${added} items to Up next.`);
+}
+function toggleQueued(id) {
+  if (upNext.has(id)) {
+    upNext.remove(id);
+    paintUpNext();
+    toast('Removed from Up next.');
+  } else queueItems([id]);
+}
+let upNextTimer = 0;
+/**
+ * A document has finished: read the next item in Up next, if there is one. The finished item leaves the
+ * list. With "Play Up next automatically" on, a toast says what is coming and can be cancelled; it starts
+ * at once when the screen is off (nobody is looking, and timers there are slow). Off, the toast offers Play.
+ */
+function advanceUpNext(finishedId) {
+  clearTimeout(upNextTimer);
+  if (!finishedId) return;
+  const nextId = upNext.nextAfter(finishedId);
+  upNext.remove(finishedId);
+  paintUpNext();
+  if (!nextId) return;
+  const title = libraryItems.find((i) => i.id === nextId)?.title || 'next item';
+  // An item already read to the end starts again from the top rather than at its last sentence.
+  const nextItem = libraryItems.find((i) => i.id === nextId);
+  const fromStart = (nextItem?.progress ?? 0) >= 0.99;
+  const go = () => { if (currentId === finishedId) openRecent(nextId, { fromStart }); };
+  if (prefs.upNextAuto === false) {
+    toast(`Up next: ${title}`, { label: 'Play', onAction: go, ms: 8000 });
+    return;
+  }
+  let cancelled = false;
+  toast(`Up next: ${title}`, { label: 'Cancel', onAction: () => { cancelled = true; clearTimeout(upNextTimer); }, ms: 5000 });
+  upNextTimer = setTimeout(() => { if (!cancelled) go(); }, document.hidden ? 0 : 5000);
 }
 
 /** Keeps the launcher's long-press shortcuts pointing at the two latest items. Native only. */
@@ -393,6 +449,7 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   clearSleep();
   keepAlive = false;
   currentId = id;
+  syncChain();
   currentItem = { kind, url, title, source, notes: docNotes, cover, pdf, author, book };
   bookWhere = null;
   if (id) markReading(id, { title, author });
@@ -440,12 +497,12 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   if (autoplay) controller.play({ fromGesture: false });
 }
 
-async function openRecent(id) {
+async function openRecent(id, { fromStart = false } = {}) {
   // The item that is already open (reading behind the Library) just comes back.
   if (id === currentId && controller.doc) return showReader();
   const item = await history.get(id).catch(() => null);
   if (!item || !item.blocks) return refreshLibrary();
-  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: item.position ?? 0, cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined, pdf: item.pdf ?? null, view: item.view, author: item.author ?? '', book: item.book ?? null });
+  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: fromStart ? 0 : (item.position ?? 0), cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined, pdf: item.pdf ?? null, view: item.view, author: item.author ?? '', book: item.book ?? null });
   history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin, pdf: item.pdf, author: item.author, book: item.book }).then(() => syncShortcuts()).catch(() => {});
 }
 
@@ -1310,6 +1367,7 @@ controller.on('finished', () => {
   if (currentId) shelves.setState(currentId, 'finished', { title: currentItem?.title, author: currentItem?.author }).then(refreshShelves).catch(() => {});
   reader.announce('Finished reading.');
   paintMini();
+  advanceUpNext(currentId);
 });
 controller.on('needs-gesture', () => toast('Tap play to start.'));
 controller.on('sample-error', () => toast("Couldn't play a sample. Check that the voice is downloaded."));
@@ -1597,6 +1655,7 @@ function openOverflow() {
       { icon: 'bookmark', label: 'Add bookmark', onSelect: () => addBookmark() },
       { icon: 'share', label: 'Share a passage', detail: 'A card, an audio clip, a video, or the text with its source.', onSelect: () => openShare(controller.index) },
       currentId ? { icon: 'shelf', label: 'Shelves and status', onSelect: () => openShelves([currentId]) } : null,
+      currentId ? { icon: 'queue', label: upNext.has(currentId) ? 'Remove from Up next' : 'Add to Up next', onSelect: () => toggleQueued(currentId) } : null,
       exporter.supported ? { icon: 'voice', label: 'Export as audiobook', detail: 'One audio file, with chapters.', onSelect: () => exportAudiobook() } : null,
       controller.kind === 'native' ? { icon: 'voice', label: 'Voice', onSelect: () => openVoices() } : null,
       { icon: 'timer', label: 'Sleep timer', detail: sleep ? (sleep.section !== undefined ? 'Pauses at the end of the section.' : 'Running.') : 'Off', onSelect: () => openSleep() },

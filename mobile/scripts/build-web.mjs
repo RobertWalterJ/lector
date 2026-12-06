@@ -111,6 +111,8 @@ if (existsSync(join(root, 'src/fonts', FONT))) {
 writeFileSync(join(www, 'fonts.css'), fontCss);
 
 for (const f of ['index.html', 'app.css']) cpSync(join(web, f), join(www, f));
+// Optional pictures (the About photo, see scripts/make-about-photo.cjs): copied when the folder exists.
+if (existsSync(join(web, 'assets'))) cpSync(join(web, 'assets'), join(www, 'assets'), { recursive: true });
 for (const f of ['LICENSE', 'THIRD_PARTY_NOTICES.txt']) if (existsSync(join(root, f))) cpSync(join(root, f), join(www, f));
 
 console.log(`Built Lector for Android ${pkg.version} into mobile/www/`);

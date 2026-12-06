@@ -87,6 +87,14 @@ public class ReaderService extends Service {
     static volatile ReaderService instance;
     /** True while the app's web view is running (set by ReaderPlugin). It knows the skip setting and the durations; the service does not. */
     static volatile boolean webAwake;
+    /**
+     * True while the web layer has an "Up next" item queued after the one being read (set by ReaderPlugin.holdOnEnd).
+     * When a document ends, the service then stays in the foreground, with its wake lock, for HOLD_MS, so the web
+     * layer can load the next item and call play() without the phone having to let the app start a new foreground
+     * service from the background (Android 12 and later refuse that).
+     */
+    static volatile boolean holdOnEnd;
+    private static final long HOLD_MS = 120_000L;
 
     public class LocalBinder extends Binder {
         ReaderService service() {
@@ -96,6 +104,11 @@ public class ReaderService extends Service {
 
     private final IBinder binder = new LocalBinder();
     private final Handler main = new Handler(Looper.getMainLooper());
+    /** Ends a hold that no new item took over (see holdOnEnd). */
+    private final Runnable endHold = () -> {
+        releaseWake();
+        leaveForeground(false);
+    };
 
     // ---- queue state (main thread; the v* copies are for state() from other threads)
     private List<String> texts = new ArrayList<>();
@@ -122,7 +135,7 @@ public class ReaderService extends Service {
     private boolean ducked;
     private PowerManager.WakeLock wake;
     private boolean noisyRegistered;
-    private boolean foreground;
+    private volatile boolean foreground;
 
     // ---- fade (sleep timer)
     private long fadeStart;
@@ -228,6 +241,7 @@ public class ReaderService extends Service {
     void load(List<String> sentenceTexts, List<Integer> pauseMs, int start, String voice, float speed,
               String newTitle, String newSubtitle, String artworkPath) {
         main.post(() -> {
+            main.removeCallbacks(endHold);
             stopPlayback();
             texts = new ArrayList<>(sentenceTexts);
             pauses = new ArrayList<>(pauseMs);
@@ -251,6 +265,7 @@ public class ReaderService extends Service {
         main.post(() -> {
             if (texts.isEmpty()) return;
             if ("playing".equals(state)) return;
+            main.removeCallbacks(endHold);
             if (!requestFocus()) {
                 emitError("focus");
                 return;
@@ -503,10 +518,16 @@ public class ReaderService extends Service {
         killRun();
         stopSystem();
         setState("ended");
-        releaseWake();
         unregisterNoisy();
         abandonFocus();
         publishSession();
+        if (holdOnEnd) {
+            // Up next: keep the foreground service and the wake lock for a short while (see holdOnEnd).
+            main.removeCallbacks(endHold);
+            main.postDelayed(endHold, HOLD_MS);
+            return;
+        }
+        releaseWake();
         leaveForeground(false);
     }
 
@@ -1092,14 +1113,23 @@ public class ReaderService extends Service {
         return b.build();
     }
 
+    boolean isForeground() {
+        return foreground;
+    }
+
     private void enterForeground() {
         Notification n = buildNotification();
-        if (Build.VERSION.SDK_INT >= 29) {
-            ServiceCompat.startForeground(this, NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        } else {
-            startForeground(NOTIF_ID, n);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                ServiceCompat.startForeground(this, NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIF_ID, n);
+            }
+            foreground = true;
+        } catch (IllegalStateException e) {
+            // Android 12 and later refuse this from the background. Reading carries on while the app is bound.
+            foreground = false;
         }
-        foreground = true;
     }
 
     private void leaveForeground(boolean removeNotification) {

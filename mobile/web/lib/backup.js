@@ -6,6 +6,7 @@ import { sanitizePrefs } from '../../../src/shared/storage.js';
 import { PREFS_KEY } from './prefs.js';
 import { createNotes } from './notes.js';
 import { createShelves } from './collections.js';
+import { createUpNext } from './up-next.js';
 
 export const BACKUP = Object.freeze({ APP: 'lector', FORMAT: 1, MAX_BYTES: 200 * 1024 * 1024, HISTORY_DB: 'lector-history', HISTORY_STORE: 'items' });
 
@@ -116,7 +117,7 @@ function parse(text) {
  * @param {{idb?: IDBFactory, storage?: Storage, now?: number}} [deps]
  * @returns {Promise<Blob>} JSON: { app, format, createdAt, prefs, history, notes, shelves? }. `shelves` (collections, tags,
  *   reading states; lib/collections.js) is an optional section added in 0.7: format stays 1, older backups import
- *   without it, and an older Lector ignores it.
+ *   without it, and an older Lector ignores it. `upNext` (0.7.5) is the same kind of optional section: the Up next ids, in order.
  */
 export async function exportBackup({ idb = globalThis.indexedDB, storage = globalThis.localStorage, now = Date.now() } = {}) {
   let prefs = null;
@@ -131,6 +132,8 @@ export async function exportBackup({ idb = globalThis.indexedDB, storage = globa
   const body = { app: BACKUP.APP, format: BACKUP.FORMAT, createdAt: now, prefs: prefs ? sanitizePrefs(prefs) : null, history, notes };
   const shelves = await createShelves(idb).exportData();
   if (shelves.collections.length || shelves.items.length) body.shelves = shelves;
+  const queued = createUpNext(storage).list();
+  if (queued.length) body.upNext = queued;
   return new Blob([JSON.stringify(body)], { type: 'application/json' });
 }
 
@@ -169,5 +172,7 @@ export async function importBackup(file, { idb = globalThis.indexedDB, storage =
   const added = notes.length ? await createNotes(idb).restore(notes) : 0;
   const shelves = isObj(data.shelves) ? await createShelves(idb).restore(data.shelves) : { collections: 0, items: 0 };
   if (prefs) storage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  // Up next: ids already on the phone keep their place; the backup's others follow. Items that did not come back are pruned on the next refresh.
+  if (Array.isArray(data.upNext)) createUpNext(storage).merge(data.upNext);
   return { prefs: !!prefs, history, notes: { added }, shelves };
 }
