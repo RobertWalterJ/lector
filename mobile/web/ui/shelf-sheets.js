@@ -7,7 +7,7 @@ import { openSheet } from './sheet.js';
 import { segmented } from './controls.js';
 
 export const SHELF_COLORS = Object.freeze({ ink: '#1D2433', blue: '#2F4FA3', teal: '#0F766E', green: '#3F7D3A', amber: '#B7791F', orange: '#C2561A', red: '#B3261E', plum: '#7A3E8E' });
-const STATES = [['unread', 'Unread'], ['reading', 'Reading'], ['finished', 'Finished']];
+const STATES = [['unread', 'Not started'], ['reading', 'In progress'], ['finished', 'Finished']];
 
 /** A name box and a colour, for a new shelf or to change one. */
 export function openShelfEditor({ title = 'New shelf', name = '', color = 'blue', confirm = 'Save', onSave, onDelete }) {
@@ -46,38 +46,88 @@ export function openShelfEditor({ title = 'New shelf', name = '', color = 'blue'
   });
 }
 
+/** The colour a new shelf gets when it is made from the picker: the first one no shelf uses yet. */
+export function nextShelfColor(collections) {
+  const used = new Set(collections.map((c) => c.color));
+  const order = ['blue', 'teal', 'amber', 'plum', 'green', 'orange', 'red', 'ink'];
+  return order.find((c) => !used.has(c)) ?? order[collections.length % order.length];
+}
+
 /**
- * Shelves and reading state for one or more library items.
+ * Add one or more library items to shelves, and set their reading state.
+ * Each shelf is a row with its colour, name, how many items it holds and a tick. The last row makes a new
+ * shelf (a name box opens in place) and ticks it for these items at once.
  * @param {{count: number, collections: {id: string, name: string, color: string}[],
- *   membership: (id: string) => 'all'|'some'|'none', state: string|null,
- *   onToggle: (id: string, on: boolean) => void|Promise<void>, onState: (state: string) => void|Promise<void>, onNew: () => void}} o
+ *   countOf?: (id: string) => number, membership: (id: string) => 'all'|'some'|'none', state: string|null,
+ *   onToggle: (id: string, on: boolean) => void|Promise<void>, onState: (state: string) => void|Promise<void>,
+ *   onCreate?: (name: string) => Promise<{id: string, name: string, color: string} | null>, onNew?: () => void}} o
  */
 export function openShelfPicker(o) {
   return openSheet({
-    title: o.count === 1 ? 'Shelves and status' : `Shelves and status for ${o.count} items`,
+    title: o.count === 1 ? 'Add to shelf' : `Add ${o.count} items to shelf`,
+    small: true,
     build(body, api) {
-      const list = h('ul', { class: 'action-list' });
+      const cols = [...o.collections];
+      const list = h('ul', { class: 'action-list pick-list' });
+      const none = h('p', { class: 'sheet-text', text: 'No shelves yet. A shelf is a place to group papers and books, like Favourites or For the train.' });
+      const say = h('p', { class: 'visually-hidden', attrs: { role: 'status', 'aria-live': 'polite' } });
+      const itemsText = (n) => `${n} ${n === 1 ? 'item' : 'items'}`;
+      const newRow = h('li', { class: 'pick-new' });
+      const paintNew = (open = false) => {
+        if (!open) {
+          newRow.replaceChildren(h('button', { class: 'action-row', attrs: { type: 'button' }, on: { click: () => (o.onCreate ? paintNew(true) : (api.close(), o.onNew?.())) } },
+            h('span', { class: 'pick-plus', attrs: { 'aria-hidden': 'true' } }, icon('plus', 18)),
+            h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: 'New shelf' }))));
+          return;
+        }
+        const field = h('input', { class: 'search-field boxed', attrs: { type: 'text', maxlength: '60', placeholder: 'Shelf name, like Favourites', 'aria-label': 'New shelf name', autocomplete: 'off', enterkeyhint: 'done' } });
+        const make = async () => {
+          const name = field.value.replace(/\s+/g, ' ').trim();
+          if (!name) { field.focus(); return; }
+          field.disabled = true;
+          try {
+            const made = await o.onCreate(name);
+            if (made && !cols.some((c) => c.id === made.id)) cols.push(made);
+            if (made) say.textContent = `${made.name} made, and these items are on it.`;
+          } catch { /* the caller says what went wrong */ }
+          paint();
+          paintNew(false);
+          list.lastElementChild?.previousElementSibling?.querySelector('button')?.focus({ preventScroll: true });
+        };
+        field.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); make(); }
+          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); paintNew(false); newRow.querySelector('button')?.focus(); }
+        });
+        newRow.replaceChildren(h('div', { class: 'pick-make' }, field, h('button', { class: 'btn btn-primary pick-make-btn', attrs: { type: 'button' }, text: 'Make', on: { click: make } })));
+        field.focus();
+        newRow.scrollIntoView?.({ block: 'nearest' });
+      };
       const paint = () => {
-        list.replaceChildren(...o.collections.map((c) => {
+        none.hidden = cols.length > 0;
+        list.replaceChildren(...cols.map((c) => {
           const m = o.membership(c.id);
+          const n = o.countOf ? o.countOf(c.id) : null;
           const btn = h('button', {
-            class: 'action-row', attrs: { type: 'button', role: 'checkbox', 'aria-checked': m === 'all' ? 'true' : m === 'some' ? 'mixed' : 'false' },
+            class: 'action-row pick-row', attrs: { type: 'button', role: 'checkbox', 'aria-checked': m === 'all' ? 'true' : m === 'some' ? 'mixed' : 'false' },
             on: { click: async () => { await o.onToggle(c.id, m !== 'all'); paint(); } },
           },
-          h('span', { class: 'chip-dot big', attrs: { 'data-color': c.color, 'aria-hidden': 'true' } }),
-          h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: c.name })),
-          m === 'all' ? h('span', { class: 'action-check' }, icon('check', 22)) : m === 'some' ? h('span', { class: 'action-detail', text: 'Some' }) : null);
+          h('span', { class: 'chip-dot big', attrs: { 'aria-hidden': 'true' }, ...(String(c.color).startsWith('#') ? { attrs: { 'aria-hidden': 'true', style: `--shelf:${c.color}` } } : { data: { color: c.color } }) }),
+          h('span', { class: 'action-text' },
+            h('span', { class: 'action-label', text: c.name }),
+            n === null ? null : h('span', { class: 'action-detail', text: itemsText(n) })),
+          h('span', { class: `check pick-check${m === 'none' ? '' : ' on'}`, attrs: { 'aria-hidden': 'true' } }, m === 'all' ? icon('check', 18) : m === 'some' ? h('span', { class: 'pick-mixed' }) : null));
           return h('li', {}, btn);
-        }));
+        }), newRow);
       };
+      paintNew(false);
       paint();
       let state = o.state;
       const seg = segmented({ label: 'Reading state', options: STATES.map(([value, label]) => ({ value, label })), value: state ?? 'unread', onChange: async (v) => { state = v; await o.onState(v); } });
       body.append(
-        h('h3', { class: 'label sheet-label', text: 'Reading state' }), seg,
-        h('h3', { class: 'label sheet-label', text: 'Shelves' }),
-        o.collections.length ? list : h('p', { class: 'sheet-text', text: 'No shelves yet. A shelf is a place to group books, like Favourites or For the train.' }),
-        h('button', { class: 'btn btn-secondary btn-block', attrs: { type: 'button', style: 'margin-top:14px' }, on: { click: () => { api.close(); o.onNew(); } } }, icon('plus', 20), h('span', { text: 'New shelf' })),
+        none,
+        list,
+        h('h3', { class: 'label sheet-label pick-state-label', text: 'Reading state' }), seg,
+        say,
       );
     },
   });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Library: the home screen. A Continue card, filter tabs, sort, search, swipe to remove, long-press
-// to select several, a + button for the Add sheet.
+// Library: the home screen. A Continue card, one filter row (type, shelves, reading state), sort, search, swipe to
+// remove, a three-dot menu on every item, long-press to select several, a + button for the Add sheet.
 import { h } from '../../../src/shared/dom.js';
 import { filterItems, searchItems, sortItems } from '../lib/history.js';
 import { icon } from './icons.js';
@@ -9,6 +9,10 @@ import { createMiniPlayer } from './mini-player.js';
 import { openPopover } from './popover.js';
 import { itemTile, kindLabel } from './tile.js';
 import { totalMinutes, formatListen, formatListenLong } from '../lib/listen-time.js';
+import {
+  STATE_CHOICES, stateLabel, loadSelection, saveSelection, normalizeSelection, pickScope, pickState, applyScope, applySelection,
+  stateCounts, stateOfItem, fanItems, shelfStats, shelfSummary, itemsText, playAllIds, countLine,
+} from '../lib/library-filter.js';
 
 const DAY = 86_400_000;
 export function relativeDay(ts, now = Date.now()) {
@@ -19,15 +23,11 @@ export function relativeDay(ts, now = Date.now()) {
   return `${days} days ago`;
 }
 
-const TABS = [
-  { id: 'all', label: 'All' },
-  { id: 'papers', label: 'Papers' },
-  { id: 'books', label: 'Books' },
-];
 const KIND_ICON = { document: 'file', url: 'globe', text: 'text' };
-const STATE_LABEL = { unread: 'Unread', reading: 'Reading', finished: 'Finished' };
 const VIEW_KEY = 'lector-library-view';
 const readView = () => { try { return localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list'; } catch { return 'list'; } };
+/** A shelf colour as attributes: a named colour is styled by the stylesheet, a custom hex by a variable. */
+const colorAttrs = (c) => (String(c).startsWith('#') ? { attrs: { style: `--shelf:${c}` } } : { data: { color: c } });
 const EMPTY_FILTER = {
   papers: 'No papers yet. Share a page from Chrome, paste a link, or add a PDF.',
   books: 'No books yet. Tap Add to open an EPUB or a long PDF.',
@@ -37,13 +37,14 @@ const EMPTY_FILTER = {
  * @param {{onOpen: (id: string) => void, onRemove: (ids: string[]) => void, onAdd: () => void, onSettings: () => void,
  *   onSort: (sort: string) => void, onMini: {onToggle: () => void, onOpen: () => void, onClose: () => void},
  *   onShelve?: (ids: string[]) => void, onNewShelf?: () => void, onManageShelf?: (id: string) => void,
- *   onQueue?: (ids: string[], where: 'next' | 'end') => void, onOpenQueue?: () => void }} cb
- *   The shelf callbacks are optional: without them the shelf chips are not shown. The Up next callbacks are
- *   optional too: onQueue adds the selected items to Up next (at the front or the end); onOpenQueue opens its list.
+ *   onPlayShelf?: (ids: string[], name: string) => void, onSetState?: (ids: string[], state: string) => void,
+ *   onQueue?: (ids: string[], where: 'next' | 'end') => void, onUnqueue?: (id: string) => void, onOpenQueue?: () => void }} cb
+ *   The shelf callbacks are optional: without them the shelf chips and the Shelves view are not shown. The
+ *   Up next callbacks are optional too: onQueue adds items to Up next (at the front or the end); onOpenQueue opens its list.
  */
 export function createLibrary(cb) {
   let items = [];
-  let filter = 'all';
+  let sel = loadSelection(); // what is shown: { scope, shelf, state }, remembered between visits
   let sort = 'recent';
   let query = '';
   const selected = new Set();
@@ -51,8 +52,8 @@ export function createLibrary(cb) {
   let searching = false;
   let layout = readView(); // 'list' or 'grid' (covers)
   let shelves = { collections: [], byKey: new Map() };
-  let shelfFilter = ''; // a collection id, or '' for all
-  let stateFilter = ''; // 'unread' | 'reading' | 'finished' | ''
+  let shelvesKnown = false; // a remembered shelf is trusted until the shelves have loaded
+  let fromOverview = false; // the open shelf was picked from the Shelves view, so Back returns there
   let upNext = []; // ids, in reading order
   let rate = 1; // the speech rate, for the time estimates
 
@@ -81,23 +82,27 @@ export function createLibrary(cb) {
   // ---- body
   const cont = h('div', { class: 'continue-slot' });
   const updateBar = h('div', { class: 'update-banner', attrs: { role: 'status', hidden: true } });
-  const tabEls = new Map();
-  const tabs = h('div', { class: 'tabs', attrs: { role: 'tablist', 'aria-label': 'Filter the library' } });
-  for (const t of TABS) {
-    const b = h('button', { class: 'tab', attrs: { type: 'button', role: 'tab', 'aria-selected': 'false' }, data: { id: t.id }, text: t.label, on: { click: () => setFilter(t.id) } });
-    tabEls.set(t.id, b);
-    tabs.append(b);
-  }
-  const shelfRow = h('div', { class: 'tabs chips', attrs: { role: 'group', 'aria-label': 'Shelves' } });
-  const stateRow = h('div', { class: 'tabs chips chips-state', attrs: { role: 'group', 'aria-label': 'Reading state' } });
+  // The one filter row: a listbox of what to show, a "new shelf" button after it, and the reading-state button.
+  const optBox = h('div', { class: 'fbar-options', attrs: { role: 'listbox', 'aria-label': 'Show', 'aria-orientation': 'horizontal' } });
+  const newChip = h('button', { class: 'tab fchip fchip-new', attrs: { type: 'button', 'aria-label': 'New shelf' }, on: { click: () => cb.onNewShelf?.() } }, icon('plus', 20));
+  const fscroll = h('div', { class: 'fbar-scroll' }, optBox, newChip);
+  const filterDot = h('span', { class: 'fbar-dot', attrs: { 'aria-hidden': 'true', hidden: true } });
+  const filterBtn = h('button', { class: 'fbar-filter', attrs: { type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, on: { click: () => openStateMenu() } }, icon('filter', 22), filterDot);
+  const fbar = h('div', { class: 'fbar' }, fscroll, filterBtn);
+
   const count = h('span', { class: 'tools-count' });
+  const clearState = h('button', { class: 'count-clear', attrs: { type: 'button', hidden: true }, on: { click: () => choose(pickState(sel, '')) } }, h('span', { class: 'count-clear-x' }, icon('x', 14)));
+  const live = h('p', { class: 'visually-hidden', attrs: { role: 'status', 'aria-live': 'polite' } });
   const viewBtn = h('button', { class: 'sort-btn view-btn', attrs: { type: 'button' }, on: { click: () => { layout = layout === 'grid' ? 'list' : 'grid'; try { localStorage.setItem(VIEW_KEY, layout); } catch { /* not remembered */ } paintView(); paintList(); } } });
   const sortBtn = h('button', { class: 'sort-btn', attrs: { type: 'button' }, on: { click: () => { cb.onSort(sort === 'recent' ? 'title' : 'recent'); } } });
-  const tools = h('div', { class: 'tools' }, count, h('span', { class: 'tools-right' }, viewBtn, sortBtn));
+  const toolsRight = h('span', { class: 'tools-right' }, viewBtn, sortBtn);
+  const tools = h('div', { class: 'tools' }, h('span', { class: 'tools-left' }, count, clearState), toolsRight);
+  const shelfHead = h('section', { class: 'shelf-head', attrs: { hidden: true } });
+  const shelfGrid = h('ul', { class: 'shelf-grid', attrs: { 'aria-label': 'Shelves', hidden: true } });
   const list = h('ul', { class: 'lib-list' });
   const empty = h('div', { class: 'empty', attrs: { hidden: true } });
   const fine = h('p', { class: 'fine', attrs: { hidden: true } });
-  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, updateBar, cont, tabs, shelfRow, stateRow, tools, list, empty, fine));
+  const scroll = h('main', { class: 'lib-scroll' }, h('div', { class: 'column' }, updateBar, cont, fbar, shelfHead, tools, list, empty, shelfGrid, fine, live));
 
   const fab = h('button', { class: 'fab', attrs: { type: 'button' }, on: { click: () => { haptic(6); cb.onAdd(); } } }, icon('plus', 24), h('span', { text: 'Add' }));
   const mini = createMiniPlayer({ ...cb.onMini, onQueue: () => cb.onOpenQueue?.() });
@@ -161,14 +166,19 @@ export function createLibrary(cb) {
   }
 
   // ---- filter, sort
-  function setFilter(id) {
-    filter = id;
-    for (const [k, b] of tabEls) {
-      b.setAttribute('aria-selected', String(k === id));
-      b.tabIndex = k === id ? 0 : -1;
-      b.classList.toggle('on', k === id);
-    }
+  const reduced = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  const recOf = (it) => shelves.byKey.get(it.id) ?? null;
+  const stateOf = (it) => stateOfItem(it, recOf);
+  const shelfById = (id) => shelves.collections.find((c) => c.id === id) ?? null;
+  const keyOf = () => (sel.scope === 'shelf' ? `shelf:${sel.shelf}` : sel.scope);
+
+  /** Changes what is shown, remembers it, and repaints. */
+  function choose(next, { overview = false } = {}) {
+    sel = normalizeSelection(next, shelvesKnown ? shelves.collections.map((c) => c.id) : null);
+    fromOverview = overview && sel.scope === 'shelf';
+    saveSelection(sel);
     if (selecting) endSelect();
+    scroll.scrollTop = 0;
     paintList();
   }
   function paintSort() {
@@ -177,72 +187,207 @@ export function createLibrary(cb) {
   }
 
   function paintView() {
-    viewBtn.replaceChildren(icon(layout === 'grid' ? 'list' : 'grid', 18), h('span', { text: layout === 'grid' ? 'List' : 'Covers' }));
+    viewBtn.replaceChildren(icon(layout === 'grid' ? 'list' : 'grid', 22));
     viewBtn.setAttribute('aria-label', layout === 'grid' ? 'Show as a list' : 'Show as covers');
     list.className = layout === 'grid' ? 'lib-grid' : 'lib-list';
   }
 
-  // ---- shelves and reading state
-  const recOf = (it) => shelves.byKey.get(it.id) ?? null;
-  const stateOf = (it) => recOf(it)?.state ?? 'unread';
-  function chip(label, on, fn, { color = '', long } = {}) {
-    const b = h('button', { class: `tab chip-s${on ? ' on' : ''}`, attrs: { type: 'button', 'aria-pressed': String(on) }, on: { click: fn } },
-      color ? h('span', { class: 'chip-dot', attrs: { 'data-color': color, 'aria-hidden': 'true' } }) : null, h('span', { text: label }));
-    if (long) {
-      let t = 0;
-      let fired = false;
-      b.addEventListener('pointerdown', () => { fired = false; clearTimeout(t); t = setTimeout(() => { fired = true; haptic(10); long(); }, 520); });
-      for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(ev, () => clearTimeout(t));
-      b.addEventListener('click', (e) => { if (fired) { e.stopImmediatePropagation(); e.preventDefault(); fired = false; } }, true);
-      b.addEventListener('contextmenu', (e) => e.preventDefault());
+  // ---- the filter row
+  let optSig = '';
+  function optionsNow() {
+    const out = [{ key: 'all', label: 'All', pick: () => pickScope(sel, 'all') }, { key: 'papers', label: 'Papers', pick: () => pickScope(sel, 'papers') }, { key: 'books', label: 'Books', pick: () => pickScope(sel, 'books') }];
+    if (cb.onShelve) {
+      out.push({ key: 'shelves', label: 'Shelves', glyph: 'shelf', pick: () => pickScope(sel, 'shelves') });
+      for (const c of shelves.collections) out.push({ key: `shelf:${c.id}`, label: c.name, color: c.color, pick: () => pickScope(sel, 'shelf', c.id) });
     }
-    return b;
+    return out;
   }
-  function paintChips() {
-    const show = Boolean(cb.onShelve) && items.length > 0;
-    shelfRow.hidden = !show;
-    stateRow.hidden = !show;
+  function paintFilterBar() {
+    const show = items.length > 0;
+    fbar.hidden = !show;
     if (!show) return;
-    const live = shelves.collections.filter((c) => c.id === shelfFilter).length ? shelfFilter : '';
-    if (live !== shelfFilter) shelfFilter = live;
-    shelfRow.replaceChildren(
-      chip('All', !shelfFilter, () => { shelfFilter = ''; paintList(); }),
-      ...shelves.collections.map((c) => chip(c.name, shelfFilter === c.id, () => { shelfFilter = shelfFilter === c.id ? '' : c.id; paintList(); }, { color: c.color, long: () => cb.onManageShelf?.(c.id) })),
-      h('button', { class: 'tab chip-s chip-new', attrs: { type: 'button', 'aria-label': 'New shelf' }, on: { click: () => cb.onNewShelf?.() } }, icon('plus', 16), h('span', { text: 'New shelf' })),
-    );
-    stateRow.replaceChildren(...['', 'unread', 'reading', 'finished'].map((s) => chip(s ? STATE_LABEL[s] : 'Any state', stateFilter === s, () => { stateFilter = s; paintList(); })));
+    const opts = optionsNow();
+    const cur = keyOf();
+    const sig = JSON.stringify(opts.map((o) => [o.key, o.label, o.color ?? '']));
+    if (sig !== optSig) {
+      optSig = sig;
+      const hadFocus = optBox.contains(document.activeElement);
+      optBox.replaceChildren(...opts.map((o) => h('button', {
+        class: 'tab fchip', data: { key: o.key },
+        attrs: { type: 'button', role: 'option', 'aria-selected': 'false', tabindex: '-1' },
+        on: { click: () => choose(o.pick(), { overview: false }) },
+      },
+      o.color ? h('span', { class: 'chip-dot', attrs: { 'aria-hidden': 'true' }, ...colorAttrs(o.color) }) : null,
+      o.glyph ? icon(o.glyph, 18) : null,
+      h('span', { class: 'fchip-text', text: o.label }))));
+      if (hadFocus) requestAnimationFrame(() => optBox.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true }));
+    }
+    let on = null;
+    for (const b of optBox.children) {
+      const isOn = b.dataset.key === cur;
+      b.setAttribute('aria-selected', String(isOn));
+      b.tabIndex = isOn ? 0 : -1;
+      b.classList.toggle('on', isOn);
+      if (isOn) on = b;
+    }
+    if (!on) optBox.firstElementChild?.setAttribute('tabindex', '0');
+    newChip.hidden = !cb.onShelve;
+    // The reading-state button: a filled dot says a state is narrowing the list.
+    const overview = sel.scope === 'shelves';
+    filterBtn.hidden = overview;
+    filterDot.hidden = !sel.state;
+    filterBtn.classList.toggle('is-active', Boolean(sel.state));
+    filterBtn.setAttribute('aria-label', sel.state ? `Reading state: ${stateLabel(sel.state)}. Change.` : 'Filter by reading state');
+    if (on) bringIntoView(on);
+    requestAnimationFrame(updateFade);
+  }
+  function bringIntoView(el) {
+    const l = el.offsetLeft;
+    const r = l + el.offsetWidth;
+    const view = fscroll.clientWidth;
+    let to = fscroll.scrollLeft;
+    if (l < to + 24) to = Math.max(0, l - 24);
+    else if (r > to + view - 32) to = r - view + 32;
+    if (Math.abs(to - fscroll.scrollLeft) > 1) fscroll.scrollTo?.({ left: to, behavior: reduced() ? 'auto' : 'smooth' });
+  }
+  /** Fades the row's edges where more chips are hidden. */
+  function updateFade() {
+    const max = fscroll.scrollWidth - fscroll.clientWidth;
+    fscroll.classList.toggle('fade-l', fscroll.scrollLeft > 2);
+    fscroll.classList.toggle('fade-r', fscroll.scrollLeft < max - 2);
+  }
+  fscroll.addEventListener('scroll', updateFade, { passive: true });
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => updateFade()).observe(fscroll);
+  optBox.addEventListener('keydown', (e) => {
+    const bs = [...optBox.children];
+    const i = bs.indexOf(document.activeElement);
+    if (i < 0) return;
+    const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: bs.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const next = bs[Math.max(0, Math.min(bs.length - 1, to))];
+    for (const b of bs) b.tabIndex = b === next ? 0 : -1;
+    next.focus();
+  });
+
+  /** The reading-state menu on the filter button. */
+  function openStateMenu() {
+    const counts = stateCounts(applyScope(items, { ...sel, state: '' }, recOf), recOf);
+    filterBtn.setAttribute('aria-expanded', 'true');
+    const pop = openPopover({
+      anchor: filterBtn,
+      label: 'Reading state',
+      items: STATE_CHOICES.map((c) => ({ label: c.label, detail: itemsText(counts[c.value] ?? 0), checked: sel.state === c.value, onSelect: () => choose(pickState(sel, c.value)) })),
+    });
+    const done = new MutationObserver(() => { if (!document.querySelector('.popover')) { filterBtn.setAttribute('aria-expanded', 'false'); done.disconnect(); } });
+    done.observe(document.getElementById('sheet-root') ?? document.body, { childList: true, subtree: true });
+    return pop;
   }
 
   // ---- rendering
   function paintList() {
-    fine.hidden = !items.length;
-    let base = searchItems(filterItems(items, filter), query);
-    if (shelfFilter) base = base.filter((it) => recOf(it)?.collections.includes(shelfFilter));
-    if (stateFilter) base = base.filter((it) => stateOf(it) === stateFilter);
-    const shown = sortItems(base, sort);
-    paintChips();
-    count.textContent = `${shown.length} ${shown.length === 1 ? 'item' : 'items'}`;
-    list.replaceChildren(...shown.map(layout === 'grid' ? card : row));
+    const overview = sel.scope === 'shelves' && Boolean(cb.onShelve);
+    const shelf = sel.scope === 'shelf' ? shelfById(sel.shelf) : null;
+    const scoped = searchItems(applyScope(items, { ...sel, scope: overview ? 'all' : sel.scope }, recOf), query);
+    const shown = sortItems(sel.state ? scoped.filter((it) => stateOf(it) === sel.state) : scoped, sort);
+    paintFilterBar();
+    paintShelfHead(shelf);
+    paintCount(shown.length, overview, shelf);
+    list.replaceChildren(...(overview ? [] : shown.map(layout === 'grid' ? card : row)));
     paintContinue();
-    empty.hidden = shown.length > 0;
+    paintOverview(overview);
+    empty.hidden = overview || shown.length > 0;
     tools.hidden = !items.length;
-    tabs.hidden = !items.length;
-    list.hidden = !shown.length;
-    if (!shown.length) {
-      empty.replaceChildren();
-      if (!items.length) {
-        empty.append(
-          h('p', { class: 'empty-title', text: 'Nothing here yet.' }),
-          h('p', { class: 'empty-sub', text: 'Pages, documents, books and text will wait here.' }),
-          h('p', { class: 'empty-sub', text: 'Tap Add, or share a page from Chrome.' }),
-        );
-      } else if (query || shelfFilter || stateFilter) {
-        empty.append(h('p', { class: 'empty-title', text: 'No matches.' }), h('p', { class: 'empty-sub', text: query ? `Nothing in your library matches "${query.trim()}".` : 'Nothing is on that shelf with that reading state yet.' }));
-      } else {
-        empty.append(h('p', { class: 'empty-sub', text: EMPTY_FILTER[filter] ?? '' }));
-      }
-    }
+    list.hidden = overview || !shown.length;
+    toolsRight.hidden = overview || !shown.length;
+    if (!shown.length && !overview) paintEmpty(shelf);
+    fine.hidden = !items.length || overview || !shown.length;
     fine.textContent = 'Swipe an item left to remove it, or press and hold to select several.';
+  }
+
+  function paintCount(n, overview, shelf) {
+    const text = overview ? `${shelves.collections.length} ${shelves.collections.length === 1 ? 'shelf' : 'shelves'}` : countLine(n, sel.state);
+    count.textContent = text;
+    count.hidden = !overview && Boolean(shelf) && !sel.state && !query; // the shelf header already says how many
+    clearState.hidden = overview || !sel.state;
+    clearState.setAttribute('aria-label', sel.state ? `Clear the ${stateLabel(sel.state).toLowerCase()} filter` : 'Clear filter');
+    const where = overview ? 'Shelves' : shelf ? shelf.name : { all: 'Library', papers: 'Papers', books: 'Books' }[sel.scope] ?? 'Library';
+    const say = `${where}: ${text}`;
+    if (live.textContent !== say) live.textContent = say;
+  }
+
+  function paintEmpty(shelf) {
+    empty.replaceChildren();
+    if (!items.length) {
+      empty.append(
+        h('p', { class: 'empty-title', text: 'Nothing here yet.' }),
+        h('p', { class: 'empty-sub', text: 'Pages, documents, books and text will wait here.' }),
+        h('p', { class: 'empty-sub', text: 'Tap Add, or share a page from Chrome.' }),
+      );
+    } else if (query) {
+      empty.append(h('p', { class: 'empty-title', text: 'No matches.' }), h('p', { class: 'empty-sub', text: `Nothing in your library matches "${query.trim()}".` }));
+    } else if (sel.state) {
+      empty.append(
+        h('p', { class: 'empty-title', text: 'No matches.' }),
+        h('p', { class: 'empty-sub', text: `Nothing here is marked ${stateLabel(sel.state).toLowerCase()}.` }),
+        h('button', { class: 'btn-text', attrs: { type: 'button' }, text: 'Show everything', on: { click: () => choose(pickState(sel, '')) } }));
+    } else if (shelf) {
+      empty.append(
+        h('span', { class: 'empty-art', ...colorAttrs(shelf.color) }, icon('shelf', 28)),
+        h('p', { class: 'empty-title', text: 'Nothing on this shelf yet.' }),
+        h('p', { class: 'empty-sub' }, 'Use the ', h('span', { class: 'inline-ic' }, icon('more', 18), h('span', { class: 'visually-hidden', text: 'three-dot' })), ' menu on any item to add it.'));
+    } else {
+      empty.append(h('p', { class: 'empty-sub', text: EMPTY_FILTER[sel.scope] ?? '' }));
+    }
+  }
+
+  /** The strip above a shelf's items: its colour, name and count, an edit button and Play all. */
+  function paintShelfHead(shelf) {
+    shelfHead.hidden = !shelf;
+    if (!shelf) return shelfHead.replaceChildren();
+    const mine = sortItems(applyScope(items, { scope: 'shelf', shelf: shelf.id, state: '' }, recOf), sort);
+    const stats = shelfStats(items, [shelf], recOf).get(shelf.id);
+    const ids = playAllIds(mine, recOf);
+    shelfHead.replaceChildren(
+      h('div', { class: 'shelf-head-top' },
+        h('span', { class: 'chip-dot big', attrs: { 'aria-hidden': 'true' }, ...colorAttrs(shelf.color) }),
+        h('h2', { class: 'shelf-head-name', text: shelf.name }),
+        h('button', { class: 'icon-btn shelf-edit', attrs: { type: 'button', 'aria-label': `Edit shelf ${shelf.name}` }, on: { click: () => cb.onManageShelf?.(shelf.id) } }, icon('pencil', 22))),
+      h('div', { class: 'shelf-head-foot' },
+        h('p', { class: 'shelf-head-meta', text: shelfSummary(stats) }),
+        ids.length && cb.onPlayShelf
+          ? h('button', { class: 'shelf-play', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Play all in ${shelf.name}, ${itemsText(ids.length)} to read` }, on: { click: () => { haptic(6); cb.onPlayShelf(ids, shelf.name); } } }, icon('play', 18), h('span', { text: 'Play all' }))
+          : null));
+    shelfHead.className = 'shelf-head';
+    shelfHead.removeAttribute('data-color');
+    shelfHead.style.removeProperty('--shelf');
+    if (String(shelf.color).startsWith('#')) shelfHead.style.setProperty('--shelf', shelf.color);
+    else shelfHead.dataset.color = shelf.color;
+  }
+
+  /** The Shelves view: a card for each shelf, a fan of what is on it, and a last card for a new one. */
+  function paintOverview(on) {
+    shelfGrid.hidden = !on;
+    if (!on) return shelfGrid.replaceChildren();
+    const stats = shelfStats(items, shelves.collections, recOf);
+    const cards = shelves.collections.map((c) => {
+      const st = stats.get(c.id);
+      const summary = shelfSummary(st);
+      const [line1, line2] = summary.split(' · ');
+      const fan = st.total
+        ? h('span', { class: 'fan fan-lg', attrs: { 'aria-hidden': 'true' } }, ...fanItems(sortItems(st.items, sort), 3).map((it, k) => itemTile(it, `fan-tile fan-${k}`, 20)).reverse())
+        : h('span', { class: 'fan fan-lg is-empty', attrs: { 'aria-hidden': 'true' } }, h('span', { class: 'fan-blank' }, icon('shelf', 20)));
+      const b = h('button', { class: 'shelf-card', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `${c.name}, ${summary}` }, ...colorAttrs(c.color), on: { click: () => { haptic(6); choose(pickScope(sel, 'shelf', c.id), { overview: true }); } } },
+        h('span', { class: 'shelf-stage' }, fan),
+        h('span', { class: 'shelf-name', text: c.name }),
+        h('span', { class: 'shelf-meta' }, h('span', { text: line1 }), line2 ? h('span', { text: line2 }) : null));
+      return h('li', {}, b);
+    });
+    cards.push(h('li', {}, h('button', { class: 'shelf-card shelf-new', attrs: { type: 'button' }, on: { click: () => cb.onNewShelf?.() } },
+      h('span', { class: 'shelf-new-plus', attrs: { 'aria-hidden': 'true' } }, icon('plus', 22)),
+      h('span', { class: 'shelf-name', text: 'New shelf' }),
+      h('span', { class: 'shelf-meta' }, h('span', { text: 'Group papers and books' })))));
+    shelfGrid.replaceChildren(...cards);
   }
 
   function tile(it) {
@@ -300,7 +445,7 @@ export function createLibrary(cb) {
   /** The Continue card (the last item opened) with the Up next footer inside it, when nothing narrows the list. */
   function paintContinue() {
     cont.replaceChildren();
-    if (filter !== 'all' || query || selecting) return;
+    if (sel.scope !== 'all' || query || selecting) return;
     const byId = new Map(items.map((i) => [i.id, i]));
     const queued = upNext.map((id) => byId.get(id)).filter(Boolean);
     const last = sortItems(items, 'recent')[0];
@@ -357,9 +502,38 @@ export function createLibrary(cb) {
       pct > 0 ? h('span', { class: 'visually-hidden', text: `${pct} percent read` }) : null),
     pct > 0 ? ring(it.progress) : null);
     const bg = h('span', { class: 'swipe-bg', attrs: { 'aria-hidden': 'true' } }, icon('trash', 22), h('span', { text: 'Remove' }));
-    const li = h('li', { class: `lib-row${isSel ? ' is-selected' : ''}` }, bg, main);
-    wireRow(li, main, it);
+    const line = h('div', { class: 'lib-line' }, main, selecting ? null : moreButton(it, 'row-more'));
+    const li = h('li', { class: `lib-row${isSel ? ' is-selected' : ''}` }, bg, line);
+    wireRow(li, main, it, { move: line });
     return li;
+  }
+
+  /** The three-dot button on a row or card: the same actions as press and hold, in plain sight. */
+  function moreButton(it, cls) {
+    const title = it.title || 'Untitled';
+    const b = h('button', { class: `more-btn ${cls}`, data: { sound: 'none' }, attrs: { type: 'button', 'aria-haspopup': 'menu', 'aria-label': `Actions for ${title}` }, on: { click: (e) => { e.stopPropagation(); openRowMenu(it, b); } } }, icon('more', 22));
+    return b;
+  }
+
+  /** What can be done to one item: Up next, shelves, reading state, remove. */
+  function openRowMenu(it, anchor) {
+    const finished = stateOf(it) === 'finished';
+    const queued = upNext.includes(it.id);
+    openPopover({
+      anchor,
+      label: `Actions for ${it.title || 'Untitled'}`,
+      items: [
+        cb.onQueue ? { icon: 'playNext', label: 'Play next', onSelect: () => cb.onQueue([it.id], 'next') } : null,
+        cb.onQueue ? (queued
+          ? { icon: 'x', label: 'Remove from Up next', onSelect: () => cb.onUnqueue?.(it.id) }
+          : { icon: 'listEnd', label: 'Add to end of Up next', onSelect: () => cb.onQueue([it.id], 'end') }) : null,
+        cb.onShelve ? { icon: 'shelf', label: 'Add to shelf', onSelect: () => cb.onShelve([it.id]) } : null,
+        cb.onSetState ? (finished
+          ? { icon: 'replay', label: 'Mark as not started', onSelect: () => cb.onSetState([it.id], 'unread') }
+          : { icon: 'check', label: 'Mark as finished', onSelect: () => cb.onSetState([it.id], 'finished') }) : null,
+        { icon: 'trash', label: 'Remove', danger: true, separate: true, onSelect: () => cb.onRemove([it.id]) },
+      ].filter(Boolean),
+    });
   }
 
   /** A cover card for the grid view. */
@@ -382,16 +556,16 @@ export function createLibrary(cb) {
       st === 'finished' ? h('span', { class: 'card-badge', text: 'Finished' }) : null),
     h('span', { class: 'card-title', text: title }),
     h('span', { class: 'bar-track', attrs: { 'aria-hidden': 'true' } }, h('span', { attrs: { style: `width:${pct}%` } })));
-    const li = h('li', { class: `lib-card${isSel ? ' is-selected' : ''}` }, main);
+    const li = h('li', { class: `lib-card${isSel ? ' is-selected' : ''}` }, main, selecting ? null : moreButton(it, 'card-more'));
     wireRow(li, main, it, { swipe: false });
     return li;
   }
 
-  function wireRow(li, main, it, { swipe = true } = {}) {
+  function wireRow(li, main, it, { swipe = true, move = main } = {}) {
     let sx = 0, sy = 0, dx = 0, mode = '', timer = 0, longed = false, id = -1;
     const reset = (animate) => {
-      main.style.transition = animate ? 'transform 160ms cubic-bezier(.2,.8,.2,1)' : 'none';
-      main.style.transform = '';
+      move.style.transition = animate ? 'transform 160ms cubic-bezier(.2,.8,.2,1)' : 'none';
+      move.style.transform = '';
       li.classList.remove('swiping');
     };
     main.addEventListener('pointerdown', (e) => {
@@ -419,8 +593,8 @@ export function createLibrary(cb) {
       }
       if (mode === 'swipe') {
         dx = Math.min(0, mx);
-        main.style.transition = 'none';
-        main.style.transform = `translateX(${dx}px)`;
+        move.style.transition = 'none';
+        move.style.transform = `translateX(${dx}px)`;
       }
     });
     const end = (e) => {
@@ -429,8 +603,8 @@ export function createLibrary(cb) {
       id = -1;
       if (mode === 'swipe') {
         if (dx < -Math.min(110, li.offsetWidth * 0.3) && e.type === 'pointerup') {
-          main.style.transition = 'transform 140ms cubic-bezier(.2,.8,.2,1)';
-          main.style.transform = `translateX(-${li.offsetWidth}px)`;
+          move.style.transition = 'transform 140ms cubic-bezier(.2,.8,.2,1)';
+          move.style.transform = `translateX(-${li.offsetWidth}px)`;
           haptic(8);
           setTimeout(() => cb.onRemove([it.id]), 140);
         } else reset(true);
@@ -448,7 +622,7 @@ export function createLibrary(cb) {
 
   paintSort();
   paintView();
-  setFilter('all');
+  paintList();
 
   return {
     el,
@@ -476,6 +650,9 @@ export function createLibrary(cb) {
     /** Shelves for the chips and the reading state of each item: collections [{id, name, color}], records [{itemKey, collections, state}]. */
     setShelves({ collections = [], records = [] } = {}) {
       shelves = { collections, byKey: new Map(records.map((r) => [r.itemKey, r])) };
+      shelvesKnown = true;
+      const next = normalizeSelection(sel, collections.map((c) => c.id)); // a shelf that is gone drops out
+      if (next.scope !== sel.scope || next.shelf !== sel.shelf) { sel = next; fromOverview = false; saveSelection(sel); }
       paintList();
     },
     /** The Up next ids, in order, and the speech rate the time estimates use. */
@@ -494,9 +671,13 @@ export function createLibrary(cb) {
     handleBack() {
       if (selecting) { endSelect(); return true; }
       if (searching) { closeSearch(); return true; }
-      if (filter !== 'all') { setFilter('all'); return true; }
+      if (sel.scope === 'shelf' && fromOverview) { choose(pickScope(sel, 'shelves')); return true; }
+      if (sel.scope !== 'all') { choose(pickScope(sel, 'all')); return true; }
+      if (sel.state) { choose(pickState(sel, '')); return true; }
       return false;
     },
-    get filter() { return filter; },
+    /** What is shown now: { scope: 'all' | 'papers' | 'books' | 'shelves' | 'shelf', shelf, state }. */
+    get selection() { return { ...sel }; },
+    get filter() { return sel.scope; },
   };
 }

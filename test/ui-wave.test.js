@@ -216,11 +216,111 @@ describe('library shelves and covers', () => {
     const { lib } = make();
     lib.setShelves({ collections: [{ id: 's1', name: 'Train', color: 'teal' }], records: [{ itemKey: 'a', collections: ['s1'], state: 'reading' }, { itemKey: 'b', collections: [], state: 'finished' }] });
     expect(titles(lib)).toEqual(['Alpha', 'Beta', 'Gamma']);
-    [...lib.el.querySelectorAll('.chips:not(.chips-state) .chip-s')].find((b) => /Train/.test(b.textContent)).click();
+    const opt = (name) => [...lib.el.querySelectorAll('[role="option"]')].find((b) => b.textContent === name);
+    opt('Train').click();
     expect(titles(lib)).toEqual(['Alpha']);
-    [...lib.el.querySelectorAll('.chip-s')].find((b) => b.textContent === 'Any state').click();
-    [...lib.el.querySelectorAll('.chips-state .chip-s')].find((b) => b.textContent === 'Finished').click();
+    expect(opt('Train').getAttribute('aria-selected')).toBe('true');
+    expect(opt('All').getAttribute('aria-selected')).toBe('false');
+    // type and shelf are one choice: Books drops the shelf
+    opt('Books').click();
+    expect(lib.selection).toMatchObject({ scope: 'books', shelf: '' });
+    opt('Train').click();
+    lib.el.querySelector('.fbar-filter').click();
+    [...document.querySelectorAll('[role="menuitemradio"]')].find((b) => /Finished/.test(b.textContent)).click();
     expect(titles(lib)).toEqual([]);
+    expect(lib.el.querySelector('.tools-count').textContent).toBe('0 items \u00b7 Finished');
+    expect(localStorage.getItem('lector-library-filter')).toContain('"state":"finished"');
+  });
+  const shelved = (lib) => lib.setShelves({
+    collections: [{ id: 's1', name: 'Train', color: 'teal' }, { id: 's2', name: 'Someday', color: 'amber' }],
+    records: [{ itemKey: 'a', collections: ['s1'], state: 'reading' }, { itemKey: 'b', collections: ['s1'], state: 'finished' }, { itemKey: 'c', collections: ['s1'], state: 'unread' }],
+  });
+  const opt = (lib, name) => [...lib.el.querySelectorAll('[role="option"]')].find((b) => b.textContent === name);
+  it('has one filter row: a listbox, a new-shelf button and a reading-state button', () => {
+    const { lib } = make();
+    shelved(lib);
+    expect(lib.el.querySelectorAll('[role="listbox"]')).toHaveLength(1);
+    expect([...lib.el.querySelectorAll('[role="option"]')].map((b) => b.textContent)).toEqual(['All', 'Papers', 'Books', 'Shelves', 'Train', 'Someday']);
+    expect(lib.el.querySelector('.fchip-new').getAttribute('aria-label')).toBe('New shelf');
+    expect(lib.el.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+    expect(lib.el.querySelector('.fbar-dot').hidden).toBe(true);
+  });
+  it('shows a card for each shelf with its counts, and opens one', () => {
+    const { lib } = make();
+    shelved(lib);
+    opt(lib, 'Shelves').click();
+    const cards = [...lib.el.querySelectorAll('.shelf-card')];
+    expect(cards).toHaveLength(3); // two shelves and the New shelf card
+    expect(cards[0].getAttribute('aria-label')).toBe('Train, 3 items \u00b7 1 not started');
+    expect(cards[1].getAttribute('aria-label')).toBe('Someday, Empty');
+    expect(lib.el.querySelectorAll('.shelf-card .fan-tile')).toHaveLength(3);
+    cards[0].click();
+    expect(lib.selection).toMatchObject({ scope: 'shelf', shelf: 's1' });
+    expect(lib.el.querySelector('.shelf-head-name').textContent).toBe('Train');
+    expect(titles(lib)).toEqual(['Alpha', 'Beta', 'Gamma']);
+    expect(lib.handleBack()).toBe(true); // Back returns to the overview
+    expect(lib.selection.scope).toBe('shelves');
+    expect(lib.handleBack()).toBe(true);
+    expect(lib.selection.scope).toBe('all');
+    expect(lib.handleBack()).toBe(false);
+  });
+  it('asks for a new shelf from the overview', () => {
+    const { lib, cb } = make();
+    shelved(lib);
+    opt(lib, 'Shelves').click();
+    lib.el.querySelector('.shelf-new').click();
+    expect(cb.onNewShelf).toHaveBeenCalled();
+  });
+  it('plays a shelf: only the unfinished items, in the order shown, and edits it', () => {
+    const onPlayShelf = vi.fn();
+    const { lib, cb } = make({ onPlayShelf });
+    shelved(lib);
+    opt(lib, 'Train').click();
+    lib.el.querySelector('.shelf-play').click();
+    expect(onPlayShelf).toHaveBeenCalledWith(['a', 'c'], 'Train');
+    lib.el.querySelector('.shelf-edit').click();
+    expect(cb.onManageShelf).toHaveBeenCalledWith('s1');
+  });
+  it('says how to fill an empty shelf', () => {
+    const { lib } = make();
+    shelved(lib);
+    opt(lib, 'Someday').click();
+    expect(lib.el.querySelector('.empty').textContent).toMatch(/Nothing on this shelf yet\.\s*Use the three-dot menu on any item to add it\./);
+    expect(lib.el.querySelector('.shelf-play')).toBeNull();
+  });
+  it('remembers the choice and drops a shelf that has gone', () => {
+    const { lib } = make();
+    shelved(lib);
+    opt(lib, 'Train').click();
+    expect(JSON.parse(localStorage.getItem('lector-library-filter'))).toEqual({ scope: 'shelf', shelf: 's1', state: '' });
+    const again = createLibrary({ onOpen: vi.fn(), onRemove: vi.fn(), onAdd: vi.fn(), onSettings: vi.fn(), onSort: vi.fn(), onMini: {}, onShelve: vi.fn() });
+    document.getElementById('app').append(again.el);
+    again.refresh(items);
+    shelved(again);
+    expect(again.selection).toMatchObject({ scope: 'shelf', shelf: 's1' });
+    again.setShelves({ collections: [{ id: 's2', name: 'Someday', color: 'amber' }], records: [] });
+    expect(again.selection.scope).toBe('all');
+  });
+  it('has a three-dot menu on every row with the item actions', () => {
+    const onQueue = vi.fn();
+    const onSetState = vi.fn();
+    const { lib, cb } = make({ onQueue, onSetState, onUnqueue: vi.fn() });
+    shelved(lib);
+    const more = lib.el.querySelectorAll('.row-more');
+    expect(more).toHaveLength(3);
+    expect(more[0].getAttribute('aria-label')).toBe('Actions for Alpha');
+    more[0].click();
+    const labels = () => [...document.querySelectorAll('.popover-item')].map((b) => b.textContent);
+    expect(labels()).toEqual(['Play next', 'Add to end of Up next', 'Add to shelf', 'Mark as finished', 'Remove']);
+    [...document.querySelectorAll('.popover-item')].find((b) => /Mark as finished/.test(b.textContent)).click();
+    expect(onSetState).toHaveBeenCalledWith(['a'], 'finished');
+    lib.el.querySelectorAll('.row-more')[1].click(); // Beta is finished
+    expect(labels()).toContain('Mark as not started');
+    [...document.querySelectorAll('.popover-item')].find((b) => b.textContent === 'Add to shelf').click();
+    expect(cb.onShelve).toHaveBeenCalledWith(['b']);
+    lib.el.querySelectorAll('.row-more')[2].click();
+    [...document.querySelectorAll('.popover-item')].find((b) => b.textContent === 'Remove').click();
+    expect(cb.onRemove).toHaveBeenCalledWith(['c']);
   });
   it('shows Finished on a finished item', () => {
     const { lib } = make();
@@ -238,7 +338,7 @@ describe('library shelves and covers', () => {
   });
   it('asks for a new shelf, and an empty library reads well without extra buttons', () => {
     const { lib, cb } = make();
-    lib.el.querySelector('.chip-new').click();
+    lib.el.querySelector('.fchip-new').click();
     expect(cb.onNewShelf).toHaveBeenCalled();
     lib.refresh([]);
     expect(lib.el.querySelector('.empty').textContent).toMatch(/Nothing here yet/);
@@ -256,8 +356,10 @@ describe('shelf sheets', () => {
       state: null,
       onToggle: async (id, on) => calls.push(['toggle', id, on]),
       onState: async (s) => calls.push(['state', s]),
-      onNew: () => {},
+      countOf: () => 3,
+      onCreate: async (name) => { calls.push(['create', name]); return { id: 's2', name, color: 'blue' }; },
     });
+    expect(document.querySelector('.pick-row .action-detail').textContent).toBe('3 items');
     const row = document.querySelector('[role="checkbox"]');
     expect(row.getAttribute('aria-checked')).toBe('mixed');
     row.click();
@@ -266,6 +368,23 @@ describe('shelf sheets', () => {
     [...document.querySelectorAll('[role="radio"]')].find((b) => /Finished/.test(b.textContent)).click();
     await Promise.resolve();
     expect(calls.at(-1)).toEqual(['state', 'finished']);
+  });
+  it('makes a new shelf from the picker and ticks it', async () => {
+    const calls = [];
+    openShelfPicker({
+      count: 1, collections: [], membership: (id) => (calls.some((c) => c[0] === 'create') && id === 's2' ? 'all' : 'none'), state: null,
+      onToggle: async () => {}, onState: async () => {},
+      onCreate: async (name) => { calls.push(['create', name]); return { id: 's2', name, color: 'blue' }; },
+    });
+    document.querySelector('.pick-new button').click();
+    const field = document.querySelector('.pick-make input');
+    field.value = '  Essays ';
+    document.querySelector('.pick-make-btn').click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual([['create', 'Essays']]);
+    const row = document.querySelector('.pick-row');
+    expect(row.textContent).toContain('Essays');
+    expect(row.getAttribute('aria-checked')).toBe('true');
   });
   it('will not save a shelf with no name', () => {
     const onSave = vi.fn();

@@ -59,7 +59,7 @@ import { toast } from './ui/toast.js';
 import { openVoicesSheet, SAMPLE_TEXT } from './ui/voices-sheet.js';
 import { openProgressSheet } from './ui/progress-sheet.js';
 import { openShareSheet, durationLabel, textWithSource } from './ui/share-sheet.js';
-import { openShelfEditor, openShelfPicker } from './ui/shelf-sheets.js';
+import { openShelfEditor, openShelfPicker, nextShelfColor } from './ui/shelf-sheets.js';
 import { haptic } from './ui/controls.js';
 import { pageChanged, skipsIn } from './lib/sound-cues.js';
 import { skipLabel, skipTarget } from './lib/skip.js';
@@ -175,6 +175,9 @@ const library = createLibrary({
   },
   onShelve: (ids) => openShelves(ids),
   onQueue: (ids, where) => queueItems(ids, where),
+  onUnqueue: (id) => removeQueued(id),
+  onSetState: (ids, state) => setItemsState(ids, state),
+  onPlayShelf: (ids, name) => playShelf(ids, name),
   onOpenQueue: () => openQueue(),
   onNewShelf: () => newShelf(),
   onManageShelf: (id) => manageShelf(id),
@@ -1110,9 +1113,18 @@ async function openShelves(ids) {
   const recs = new Map();
   for (const id of ids) recs.set(id, await shelves.get(id).catch(() => ({ collections: [], state: 'unread' })));
   const states = new Set([...recs.values()].map((r) => r.state));
+  // How many library items are on each shelf, shown beside its name.
+  const counts = {};
+  const recount = async () => {
+    for (const k of Object.keys(counts)) delete counts[k];
+    const live = new Set(libraryItems.map((i) => i.id));
+    for (const r of await shelves.list().catch(() => [])) if (live.has(r.itemKey)) for (const c of r.collections) counts[c] = (counts[c] ?? 0) + 1;
+  };
+  await recount();
   openShelfPicker({
     count: ids.length,
     collections,
+    countOf: (cid) => counts[cid] ?? 0,
     membership: (cid) => {
       const n = ids.filter((id) => recs.get(id).collections.includes(cid)).length;
       return n === ids.length ? 'all' : n ? 'some' : 'none';
@@ -1120,15 +1132,59 @@ async function openShelves(ids) {
     state: states.size === 1 ? [...states][0] : null,
     onToggle: async (cid, on) => {
       for (const id of ids) recs.set(id, await (on ? shelves.addToCollection : shelves.removeFromCollection)(id, cid, metaOf(id)));
+      await recount();
       refreshShelves();
     },
     onState: async (st) => {
       for (const id of ids) recs.set(id, await shelves.setState(id, st, metaOf(id)));
       refreshShelves();
     },
-    onNew: () => newShelf(() => openShelves(ids)),
+    // A new shelf made here is ticked for these items at once.
+    onCreate: async (name) => {
+      try {
+        const c = await shelves.createCollection({ name, color: nextShelfColor(collections) });
+        if (!collections.some((x) => x.id === c.id)) collections.push(c);
+        for (const id of ids) recs.set(id, await shelves.addToCollection(id, c.id, metaOf(id)));
+        await recount();
+        refreshShelves();
+        return c;
+      } catch (e) {
+        toast(e?.message || "Couldn't make that shelf.");
+        return null;
+      }
+    },
   });
   library.clearSelection();
+}
+
+/** "Play all" on a shelf: its unfinished items go to the front of Up next in order, and the first one starts. */
+function playShelf(ids, name) {
+  const first = ids[0];
+  if (!first) return;
+  const before = upNext.list().filter((id) => id !== first);
+  upNext.insertManyNext(ids);
+  paintUpNext();
+  playQueued(first);
+  const more = ids.length - 1;
+  toast(more ? `Playing ${name}. ${more} more in Up next.` : `Playing ${name}.`, {
+    label: 'Undo',
+    onAction: () => { upNext.set(before); paintUpNext(); },
+  });
+}
+
+/** Marks items finished or not started. Undo puts each back to the state it had. */
+async function setItemsState(ids, state) {
+  const prev = new Map();
+  for (const id of ids) prev.set(id, (await shelves.get(id).catch(() => null))?.state ?? 'unread');
+  for (const id of ids) await shelves.setState(id, state, metaOf(id)).catch(() => {});
+  refreshShelves();
+  toast(state === 'finished' ? 'Marked as finished.' : 'Marked as not started.', {
+    label: 'Undo',
+    onAction: async () => {
+      for (const [id, st] of prev) await shelves.setState(id, st, metaOf(id)).catch(() => {});
+      refreshShelves();
+    },
+  });
 }
 
 function newShelf(after) {
@@ -1712,7 +1768,7 @@ function openOverflow() {
       { icon: 'search', label: 'Search in text', onSelect: () => openSearchSheet({ find: (q) => findInDocument(doc, q), onJump: goTo }) },
       { icon: 'bookmark', label: 'Add bookmark', onSelect: () => addBookmark() },
       { icon: 'share', label: 'Share a passage', detail: 'A card, an audio clip, a video, or the text with its source.', onSelect: () => openShare(controller.index) },
-      currentId ? { icon: 'shelf', label: 'Shelves and status', onSelect: () => openShelves([currentId]) } : null,
+      currentId ? { icon: 'shelf', label: 'Add to shelf', onSelect: () => openShelves([currentId]) } : null,
       ...(currentId ? [
         { icon: 'playNext', label: 'Play next', detail: 'Reads this again right after it ends.', onSelect: () => queueItems([currentId], 'next') },
         upNext.has(currentId)

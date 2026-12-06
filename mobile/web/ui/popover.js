@@ -19,19 +19,23 @@ export function hasPopover() {
 }
 
 /**
- * @param {{anchor: HTMLElement, label: string, items: Array<{icon?: string, label: string, detail?: string, onSelect: () => void}>,
- *   align?: 'start' | 'end'}} o
+ * An item can carry `checked` (a choice list: it becomes a radio item, with a check on the current one),
+ * `danger` (red, for Remove) and `separate` (a hairline above it).
+ * @param {{anchor: HTMLElement, label: string, items: Array<{icon?: string, label: string, detail?: string, checked?: boolean, danger?: boolean,
+ *   separate?: boolean, onSelect: () => void}>, align?: 'start' | 'end'}} o
  */
 export function openPopover({ anchor, label, items, align = 'end' }) {
   closePopover();
   const menu = h('div', { class: 'popover', attrs: { role: 'menu', 'aria-label': label, tabindex: '-1' } });
+  const choice = items.some((it) => typeof it.checked === 'boolean');
   const buttons = items.map((it) => h('button', {
-    class: 'popover-item',
-    attrs: { type: 'button', role: 'menuitem' },
+    class: `popover-item${it.danger ? ' is-danger' : ''}${it.separate ? ' has-rule' : ''}${it.checked ? ' is-checked' : ''}`,
+    attrs: { type: 'button', role: choice ? 'menuitemradio' : 'menuitem', ...(choice ? { 'aria-checked': String(Boolean(it.checked)) } : {}) },
     on: { click: () => { api.close(false); it.onSelect(); } },
   },
   it.icon ? h('span', { class: 'popover-icon' }, icon(it.icon, 22)) : null,
-  h('span', { class: 'popover-text' }, h('span', { class: 'popover-label', text: it.label }), it.detail ? h('span', { class: 'popover-detail', text: it.detail }) : null)));
+  h('span', { class: 'popover-text' }, h('span', { class: 'popover-label', text: it.label }), it.detail ? h('span', { class: 'popover-detail', text: it.detail }) : null),
+  choice ? h('span', { class: 'popover-check', attrs: { 'aria-hidden': 'true' } }, it.checked ? icon('check', 22) : null) : null));
   menu.append(...buttons);
   const layer = h('div', { class: 'popover-layer' }, h('div', { class: 'popover-scrim' }), menu);
   let closed = false;
@@ -80,7 +84,7 @@ export function openPopover({ anchor, label, items, align = 'end' }) {
   const host = document.getElementById('sheet-root') ?? document.body;
   host.append(layer);
   place();
-  requestAnimationFrame(() => { menu.classList.add('open'); buttons[0]?.focus({ preventScroll: true }); });
+  requestAnimationFrame(() => { menu.classList.add('open'); (buttons[Math.max(0, items.findIndex((it) => it.checked))] ?? buttons[0])?.focus({ preventScroll: true }); });
   current = api;
   return api;
 }
