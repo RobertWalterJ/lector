@@ -116,10 +116,11 @@ export function openVoicesSheet(o) {
             h('p', { class: 'prog-label', text: prog.phase === 'verify' ? 'Checking the file…' : prog.phase === 'unpack' ? 'Unpacking…' : `Downloading ${pct}%` }),
             h('button', { class: 'btn btn-secondary voice2-btn', attrs: { type: 'button' }, text: 'Cancel', on: { click: () => o.controller.cancelVoiceInstall(v.id).catch(() => {}) } }));
         } else if (v.installed) {
-          actions.append(
+          actions.append(...[
             on ? null : h('button', { class: 'btn btn-secondary voice2-btn', attrs: { type: 'button' }, text: 'Use this voice', on: { click: () => { selected = v.id; o.onSelect(v.id); paint(); } } }),
             h('button', { class: 'btn btn-secondary voice2-btn', attrs: { type: 'button' }, on: { click: () => sample(v) } }, icon('speaker', 18), h('span', { text: 'Hear a sample' })),
-            h('button', { class: 'btn-text voice2-remove', attrs: { type: 'button', 'aria-label': `Remove ${v.name}, frees ${sizeLabel(v.sizeMB)}` }, text: `Remove (${sizeLabel(v.sizeMB)})`, on: { click: () => remove(v) } }));
+            h('button', { class: 'btn-text voice2-remove', attrs: { type: 'button', 'aria-label': `Remove ${v.name}, frees ${sizeLabel(v.sizeMB)}` }, text: `Remove (${sizeLabel(v.sizeMB)})`, on: { click: () => remove(v) } }),
+          ].filter(Boolean)); // append() would print a null as the word "null"
         } else {
           actions.append(h('button', { class: 'btn btn-primary voice2-btn', attrs: { type: 'button', 'aria-label': `Download ${v.name}, ${sizeLabel(v.sizeMB)}` }, on: { click: () => install(v) } }, icon('upload', 18), h('span', { text: `Download ${sizeLabel(v.sizeMB)}` })));
         }

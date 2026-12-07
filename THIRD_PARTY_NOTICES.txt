@@ -50,7 +50,7 @@ Bundled in this release:
   image or text is sent to Google.
     https://developers.google.com/ml-kit/vision/text-recognition/v2
 
-  sherpa-onnx 2.0.3 (Android app only; neural voices)
+  sherpa-onnx 1.13.8 (Android app only; neural voices)
     Licence: Apache License 2.0. Copyright (c) the k2-fsa authors. Runs the
     downloadable neural voices on the phone, with ONNX Runtime (MIT, Microsoft)
     and eSpeak NG data (GPL-3.0-or-later, the eSpeak NG authors) for the sounds.

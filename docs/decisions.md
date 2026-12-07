@@ -299,3 +299,7 @@ Lector can update itself from its private repository, so new builds reach the ph
 - **Checks are quiet.** At most one automatic check a day when the app opens, switchable in Settings. A failed automatic check shows nothing.
 - **Signature first.** Before the installer is shown, the downloaded file must have Lector's package name, the same signing key as the installed app and a higher version code. Otherwise it is deleted and nothing is installed.
 - **Android has the final say.** Lector only hands the file to the system installer, which asks the user and can refuse. The user must allow "install unknown apps" for Lector once.
+
+## 7 December 2026: natural voices stay on sherpa-onnx 1.x
+
+sherpa-onnx 2.0 removed espeak-ng. The Kokoro v0.19 and Piper voice packs Lector downloads depend on it, so on 2.0.3 every natural voice produced no audio. Tested on a computer with the same packs: 1.13.8 speaks with both, 2.0.3 with neither. Lector is pinned to 1.13.8 (mobile/scripts/fetch-sherpa-onnx.sh). Moving to 2.x would need voice packs that come with a lexicon. Synth.java now treats an empty result as an error, so a silent engine shows a message instead of nothing.

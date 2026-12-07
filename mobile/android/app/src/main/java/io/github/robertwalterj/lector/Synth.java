@@ -76,6 +76,8 @@ public final class Synth {
         float speed = Math.max(0.5f, Math.min(3f, rate));
         GeneratedAudio audio = engine.generate(clean, v.sid, speed);
         float[] f = audio.getSamples();
+        // An engine that cannot turn the text into sounds returns no samples rather than an error.
+        if (f == null || f.length == 0) throw new IOException("no-audio");
         short[] out = new short[f.length];
         for (int i = 0; i < f.length; i++) {
             float x = f[i] * 32767f;
