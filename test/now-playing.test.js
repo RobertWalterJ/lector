@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
 import { SPEED } from '../src/constants.js';
-import { SPEED_CHIPS, atLimit, clampSpeed, installedVoices, matchingChip, speedButtonLabel, speedLabel, speedNumber, speedWords, stepSpeed } from '../mobile/web/lib/now-playing.js';
+import { SPEED_CHIPS, atLimit, clampSpeed, installedVoices, matchingChip, speedNote, slowVoiceMessage, speedButtonLabel, speedLabel, speedNumber, speedWords, stepSpeed } from '../mobile/web/lib/now-playing.js';
 
 describe('speed stepping', () => {
   it('moves by a tenth, without float noise', () => {
@@ -68,8 +68,8 @@ describe('voices already on the phone', () => {
   ];
   it('lists installed natural voices and the phone default, and skips downloads', () => {
     const v = installedVoices(list, 'system:default');
-    expect(v.map((x) => x.id)).toEqual(['neural:alba', 'neural:kokoro', 'system:default']);
-    expect(v.map((x) => x.type)).toEqual(['Natural', 'Natural', 'Phone']);
+    expect(v.map((x) => x.id)).toEqual(['system:default', 'neural:alba', 'neural:kokoro']);
+    expect(v.map((x) => x.type)).toEqual(['Phone', 'Natural', 'Natural']);
     expect(v.find((x) => x.selected)?.id).toBe('system:default');
   });
   it('checks the voice in use, and an empty id means the phone default', () => {
@@ -78,17 +78,42 @@ describe('voices already on the phone', () => {
   });
   it('keeps a particular phone voice in the list while it is in use', () => {
     const v = installedVoices(list, 'system:Samantha');
-    expect(v.at(-1)).toEqual({ id: 'system:Samantha', label: 'Samantha', type: 'Phone', selected: true });
+    expect(v.at(-1)).toEqual({ id: 'system:Samantha', label: 'Samantha', type: 'Phone', detail: 'Phone', selected: true });
     const coded = installedVoices(list, 'system:en-us-x-iom-local').at(-1);
     expect(coded.label).toBe('Chosen phone voice');
   });
   it('always offers the phone default, even before the list arrives', () => {
-    expect(installedVoices([], '')).toEqual([{ id: 'system:default', label: 'Default voice', type: 'Phone', selected: true }]);
+    expect(installedVoices([], '')).toEqual([{ id: 'system:default', label: 'Default voice', type: 'Phone', detail: 'Phone', selected: true }]);
     expect(installedVoices(null, 'neural:alba').map((x) => x.id)).toEqual(['system:default']);
+  });
+  it('puts the default voice first and labels how fast each natural voice is', () => {
+    const v = installedVoices([
+      { id: 'neural:kokoro-bella', name: 'Bella', engine: 'neural', installed: true, quality: 'natural' },
+      { id: 'neural:piper-cori', name: 'Cori', engine: 'neural', installed: true, quality: 'good' },
+    ], '');
+    expect(v[0].id).toBe('system:default');
+    expect(v.map((x) => x.detail)).toEqual(['Phone', 'Natural, slower', 'Natural, quick']);
+    expect(speedNote({ quality: 'natural' })).toBe('Natural, slower');
+    expect(speedNote({ quality: 'good' })).toBe('Natural, quick');
   });
   it('does not list a removed natural voice as in use', () => {
     const v = installedVoices(list, 'neural:jenny');
     expect(v.some((x) => x.selected)).toBe(false);
     expect(v.some((x) => x.id === 'neural:jenny')).toBe(false);
+  });
+});
+
+describe('slow voice message', () => {
+  const list = [
+    { id: 'neural:kokoro-bella', name: 'Bella (American)', engine: 'neural', installed: true },
+    { id: 'neural:piper-cori', name: 'Cori (English)', engine: 'neural', installed: true },
+    { id: 'neural:piper-alba', name: 'Alba (Scottish)', engine: 'neural', installed: true },
+    { id: 'neural:piper-joe', name: 'Joe (American)', engine: 'neural', installed: false },
+  ];
+  it('names the voice and the installed quick ones', () => {
+    expect(slowVoiceMessage(list, 'neural:kokoro-bella')).toBe('Bella is too slow on this phone to read without pauses. Cori and Alba keep up.');
+  });
+  it('falls back to Piper voices when none is installed', () => {
+    expect(slowVoiceMessage([list[0]], 'neural:kokoro-bella')).toContain('Piper voices keep up.');
   });
 });

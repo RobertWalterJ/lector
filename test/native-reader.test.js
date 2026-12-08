@@ -417,7 +417,10 @@ describe('voice status', () => {
     r.on('voice-status', (e) => seen.push(e));
     plugin.fire('voice', { voiceId: 'neural:kokoro-bella', loading: true });
     plugin.fire('voice', { voiceId: 'neural:kokoro-bella', loading: false });
-    expect(seen).toEqual([{ voiceId: 'neural:kokoro-bella', loading: true }, { voiceId: 'neural:kokoro-bella', loading: false }]);
+    expect(seen).toEqual([{ voiceId: 'neural:kokoro-bella', loading: true, slow: false }, { voiceId: 'neural:kokoro-bella', loading: false, slow: false }]);
+    plugin.fire('voice', { voiceId: 'neural:kokoro-bella', loading: false, slow: true });
+    expect(seen.at(-1).slow).toBe(true);
+    seen.pop();
     await r.sample('Hello.');
     plugin.fire('voice', { voiceId: 'x', loading: true });
     expect(seen).toHaveLength(2);

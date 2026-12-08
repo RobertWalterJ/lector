@@ -108,7 +108,7 @@ export function buildPlaybackOptions(body, o) {
           class: `voice-row${busy ? ' is-loading' : ''}`, attrs: { type: 'button', role: 'radio', 'aria-checked': String(v.selected), 'aria-busy': String(busy), 'data-voice': v.id },
           on: { click: () => pick(v) },
         },
-        h('span', { class: 'voice-name' }, h('span', { class: 'voice-label', text: busy ? voiceLoadingText(v.label) : v.label }), h('span', { class: 'voice-detail', text: v.type })),
+        h('span', { class: 'voice-name' }, h('span', { class: 'voice-label', text: busy ? voiceLoadingText(v.label) : v.label }), h('span', { class: 'voice-detail', text: v.detail })),
         busy ? h('span', { class: 'np-spinner', attrs: { 'aria-hidden': 'true' } }) : null,
         v.selected && !busy ? h('span', { class: 'voice-check', attrs: { 'aria-hidden': 'true' } }, icon('check', 22)) : null);
       }));

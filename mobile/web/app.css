@@ -926,6 +926,8 @@ input, select, textarea { min-width: 0; max-width: 100%; }
 .np-content { padding: 2px 20px calc(20px + var(--safe-b)); border-top: 1px solid var(--border); }
 .np-content .np-section:first-child { margin-top: 12px; }
 .transport-extra .voice-list { background: var(--read-bg); border: 1px solid var(--border); }
+/* The voice list is not its own scroller in the panel: nested, it caught every swipe and the panel could not be scrolled. The panel scrolls as one. */
+.transport-extra .voice-list, .transport-extra .np-voices { max-height: none; overflow: visible; }
 .transport-extra .voice-row[aria-checked="true"] { background: var(--panel); }
 .transport-extra .np-row-switch .switch { background: var(--read-bg); }
 .transport-extra .np-row-switch[aria-checked="true"] .switch { background: var(--accent); }

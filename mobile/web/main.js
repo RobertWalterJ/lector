@@ -58,6 +58,7 @@ import { openQuickSheet } from './ui/quick-sheet.js';
 import { buildPlaybackOptions } from './ui/playback-options.js';
 import { createScreenKeeper, keepScreenWanted } from './lib/keep-screen.js';
 import { toast } from './ui/toast.js';
+import { slowVoiceMessage } from './lib/now-playing.js';
 import { openVoicesSheet, SAMPLE_TEXT } from './ui/voices-sheet.js';
 import { openProgressSheet } from './ui/progress-sheet.js';
 import { openShareSheet, durationLabel, textWithSource } from './ui/share-sheet.js';
@@ -1508,6 +1509,13 @@ controller.on('finished', () => {
   advanceUpNext(currentId);
 });
 controller.on('needs-gesture', () => toast('Tap play to start.'));
+// A natural voice that cannot keep up gets one toast per voice per app session.
+const slowToasted = new Set();
+controller.on('voice-status', (e) => {
+  if (!e?.slow || !e.voiceId || slowToasted.has(e.voiceId)) return;
+  slowToasted.add(e.voiceId);
+  Promise.resolve(controller.voices?.()).catch(() => []).then((list) => toast(slowVoiceMessage(list, e.voiceId)));
+});
 controller.on('sample-error', () => toast("Couldn't play a sample. Check that the voice is downloaded."));
 controller.on('error', ({ code }) => {
   sound.play('error');

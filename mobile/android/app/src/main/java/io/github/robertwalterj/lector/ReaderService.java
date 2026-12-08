@@ -37,16 +37,17 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Lector's reader: a foreground media service that owns the reading queue, so reading carries on with
@@ -75,6 +76,16 @@ public class ReaderService extends Service {
 
     /** Sentences synthesised ahead of the one being heard (neural), and utterances queued ahead (system). */
     private static final int NEURAL_AHEAD = 2;
+    /** Neural chunks (pieces of sentences) made or being made ahead of the one being written. */
+    private static final int NEURAL_AHEAD_CHUNKS = 6;
+    /** A speed change on a neural voice waits this long before the audio is made again at the new speed. */
+    private static final long NEURAL_RATE_SETTLE_MS = 600;
+    /** A wait for the next chunk, with nothing left to play, counts as a stall when it lasts this long. */
+    private static final long STALL_MS = 700;
+    /** Stalls are counted over this long from the start of a run. */
+    private static final long STALL_WINDOW_MS = 120_000;
+    /** Stalls within the window that mark a voice as too slow for this phone. */
+    private static final int STALLS_FOR_SLOW = 2;
     private static final int SYSTEM_AHEAD = 3;
     private static final int DEFAULT_PAUSE_MS = 150;
     private static final long TICK_MS = 40;
@@ -293,6 +304,8 @@ public class ReaderService extends Service {
             if (Synth.isNeural(voiceId) && run != null && !run.dead && "paused".equals(state)) {
                 run.resume(); // paused mid-sentence: carry on from the same spot
                 run.applyVolume();
+                main.removeCallbacks(neuralRateRestart);
+                main.postDelayed(neuralRateRestart, NEURAL_RATE_SETTLE_MS); // the speed may have changed while paused
                 setState("playing");
                 scheduleTick();
             } else {
@@ -348,8 +361,10 @@ public class ReaderService extends Service {
     }
 
     /**
-     * A new speed, heard at once while reading. Neural voices are made at 1.0 and the audio track stretches
-     * them (PlaybackParams), so audio already buffered changes too and nothing is made again. A phone voice
+     * A new speed, heard at once while reading. Neural audio already made is stretched by the audio track
+     * (PlaybackParams), so the change is heard at once; after the slider has been still for a moment the reading
+     * restarts from the current sentence and new audio is made at the new speed (see neuralRateRestart),
+     * because a slow voice cannot stay ahead of a stretched track. A phone voice
      * has no such control: its sentence starts over, from the word being spoken, at the new rate (after the
      * slider has been still for a moment, so a drag does not stutter).
      */
@@ -369,7 +384,11 @@ public class ReaderService extends Service {
                 if (!run.applySpeed()) {
                     paramsOk = false; // this phone refuses; fall back to making the speed into the audio
                     restartIfPlaying();
+                    return;
                 }
+                // Heard at once through the track; once the slider is still, new audio is made at the new speed.
+                main.removeCallbacks(neuralRateRestart);
+                main.postDelayed(neuralRateRestart, NEURAL_RATE_SETTLE_MS);
                 return;
             }
             if (ttsReady) {
@@ -378,6 +397,21 @@ public class ReaderService extends Service {
             }
         });
     }
+
+    /**
+     * The speed has settled. Audio made earlier is being stretched by the track; start again from the current
+     * sentence so new audio is made at the reading speed itself and the track goes back to 1.0. A voice change
+     * does the same: the old run fades out over a moment while the first (short) chunk is made.
+     */
+    private final Runnable neuralRateRestart = () -> {
+        NeuralRun old = run;
+        if (old == null || old.dead || !old.stretch || !"playing".equals(state) || !Synth.isNeural(voiceId)) return;
+        if (Math.abs(old.synthSpeed / Math.max(0.1f, rate) - 1f) < 0.05f) return; // close enough already
+        main.removeCallbacks(this.ticker);
+        run = null;
+        retire(old);
+        startBackend(index, 0);
+    };
 
     private final Runnable systemRateRestart = () -> {
         if (!"playing".equals(state) || Synth.isNeural(voiceId) || !ttsReady) return;
@@ -572,6 +606,7 @@ public class ReaderService extends Service {
 
     private void stopPlayback() {
         main.removeCallbacks(systemRateRestart);
+        main.removeCallbacks(neuralRateRestart);
         markVoiceReady();
         killRun();
         stopSystem();
@@ -584,6 +619,7 @@ public class ReaderService extends Service {
     private void startBackend(int from, int offset) {
         gen++;
         main.removeCallbacks(systemRateRestart);
+        main.removeCallbacks(neuralRateRestart);
         if (Synth.isNeural(voiceId)) {
             if (!Synth.isInstalled(this, voiceId)) {
                 emitError("not-installed");
@@ -658,26 +694,31 @@ public class ReaderService extends Service {
         final long startFrame;
         final long endFrame;
         final int index;
-        final int[][] words; // {start, end, startMs, endMs}
+        /** True for the first chunk of a sentence: reaching it raises the sentence event. */
+        final boolean first;
+        final int[][] words; // {start, end, startMs, endMs}: character offsets in the whole sentence, ms from this chunk's start
         int nextWord;
-        Mark(long startFrame, long endFrame, int index, int[][] words) {
+        Mark(long startFrame, long endFrame, int index, boolean first, int[][] words) {
             this.startFrame = startFrame;
             this.endFrame = endFrame;
             this.index = index;
+            this.first = first;
             this.words = words;
         }
     }
 
     /**
      * One pass of neural reading, from a sentence to the end. The voice is fixed for the run (a voice change
-     * starts a new run). Sentences are made at speed 1.0 and the track stretches them to the reading speed,
-     * so a speed change needs no new audio. The run has its own synthesis thread, so a run that was replaced
+     * starts a new run). Each sentence is cut into short chunks (see Chunker) that are made one by one, a few
+     * ahead, and written to the track as soon as each is ready, so a slow voice starts sounding after its first
+     * few words rather than after a whole sentence. Audio is made at the reading speed; when the speed changes
+     * the track stretches what is already made by the ratio (trackSpeed) until the run is restarted. The run has its own synthesis thread, so a run that was replaced
      * can never hold up the new one's first sentence in a queue.
      */
     private final class NeuralRun {
         final int myGen;
         final String voice;
-        /** The speed the sentences are made at: 1.0 when the track stretches, the reading speed when this phone cannot. */
+        /** The speed the audio is made at: the reading speed when the run began. */
         final float synthSpeed;
         final boolean stretch;
         final int from;
@@ -699,7 +740,7 @@ public class ReaderService extends Service {
             this.myGen = myGen;
             this.voice = voice;
             this.stretch = paramsOk;
-            this.synthSpeed = stretch ? 1f : speed;
+            this.synthSpeed = speed;
             this.from = from;
             this.myTexts = texts;
             this.myPauses = pauses;
@@ -720,7 +761,13 @@ public class ReaderService extends Service {
             AudioTrack t = track;
             if (!stretch) return true; // made at the reading speed already
             if (t == null) return true; // not built yet: the writer sets it before the first sound
-            return setTrackSpeed(t, vRate);
+            return setTrackSpeed(t, trackSpeed());
+        }
+
+        /** How much the track stretches what was made at synthSpeed to reach the reading speed. 1.0 when they match. */
+        float trackSpeed() {
+            if (!stretch) return 1f;
+            return Math.max(0.5f, Math.min(3f, vRate / Math.max(0.1f, synthSpeed)));
         }
 
         void pause() {
@@ -735,7 +782,7 @@ public class ReaderService extends Service {
             if (t != null) {
                 // The speed may have changed while paused. Set it before play(), not while paused: some phones
                 // start playing when the params are set on a paused track.
-                if (stretch && !setTrackSpeed(t, vRate)) paramsOk = false;
+                if (stretch && !setTrackSpeed(t, trackSpeed())) paramsOk = false;
                 try { t.play(); } catch (IllegalStateException ignored) { /* released */ }
             }
         }
@@ -773,28 +820,113 @@ public class ReaderService extends Service {
             applyVolume();
         }
 
-        private void writeLoop() {
-            Synth synth = Synth.get(ReaderService.this);
-            Map<Integer, Future<Synth.Pcm>> ahead = new HashMap<>();
-            AudioTrack t = null;
-            try {
-                int n = myTexts.size();
-                for (int i = from; i < n && !dead; i++) {
-                    for (int k = 0; k <= NEURAL_AHEAD && i + k < n; k++) {
-                        final int at = i + k;
-                        if (!ahead.containsKey(at)) {
-                            final String text = myTexts.get(at);
-                            ahead.put(at, exec.submit(() -> synth.synthesize(text, voice, synthSpeed)));
+        /** One chunk of a sentence, made on the run's synthesis thread. */
+        private final class Piece {
+            final int sentence;
+            final String text;
+            final int offset; // where the chunk starts in the sentence's text
+            final boolean first;
+            final boolean last;
+            Future<Synth.Pcm> pcm;
+            Piece(int sentence, String text, int offset, boolean first, boolean last) {
+                this.sentence = sentence;
+                this.text = text;
+                this.offset = offset;
+                this.first = first;
+                this.last = last;
+            }
+        }
+
+        private final ArrayDeque<Piece> queue = new ArrayDeque<>(); // submitted, in order
+        private final ArrayDeque<Piece> unsent = new ArrayDeque<>(); // chunks of the sentence being cut up
+        private int feedSentence;
+        private int stalls;
+        private boolean slowSent;
+        private long runStart;
+
+        /** Cuts up and submits chunks until NEURAL_AHEAD_CHUNKS are queued or the sentence window is full. */
+        private void topUp(Synth synth, int playing) {
+            int n = myTexts.size();
+            while (!dead && queue.size() < NEURAL_AHEAD_CHUNKS) {
+                if (unsent.isEmpty()) {
+                    if (feedSentence >= n || feedSentence > playing + NEURAL_AHEAD) return;
+                    String text = myTexts.get(feedSentence);
+                    // The run's first chunk is short so the first sound comes fast; every later chunk is longer.
+                    List<int[]> spans = Chunker.spans(text, feedSentence == from ? Chunker.FIRST_WORDS : Chunker.LATER_WORDS, Chunker.LATER_WORDS);
+                    if (spans.isEmpty()) {
+                        unsent.add(new Piece(feedSentence, "", 0, true, true)); // blank: no speech, just its pause
+                    } else {
+                        for (int k = 0; k < spans.size(); k++) {
+                            int[] sp = spans.get(k);
+                            unsent.add(new Piece(feedSentence, text.substring(sp[0], sp[1]), sp[0], k == 0, k == spans.size() - 1));
                         }
                     }
-                    Synth.Pcm pcm = ahead.remove(i).get();
+                    feedSentence++;
+                }
+                final Piece p = unsent.poll();
+                final String chunk = p.text;
+                p.pcm = exec.submit(() -> synth.synthesize(chunk, voice, synthSpeed));
+                queue.add(p);
+            }
+        }
+
+        /**
+         * Waits for a chunk. While the track has played everything written and is not paused, the wait is a stall
+         * (the listener hears silence). Two stalls of STALL_MS or more early in a run mark the voice as too slow.
+         */
+        private Synth.Pcm await(Future<Synth.Pcm> f) throws Exception {
+            long starvedSince = 0;
+            while (true) {
+                try {
+                    Synth.Pcm r = f.get(100, TimeUnit.MILLISECONDS);
+                    if (starvedSince != 0) noteStall(System.currentTimeMillis() - starvedSince);
+                    return r;
+                } catch (TimeoutException e) {
+                    if (dead) throw new InterruptedException();
+                    starvedSince = starved() ? (starvedSince != 0 ? starvedSince : System.currentTimeMillis()) : 0;
+                }
+            }
+        }
+
+        private boolean starved() {
+            AudioTrack t = track;
+            if (t == null || !"playing".equals(vState) || writerDone) return false;
+            try {
+                return (t.getPlaybackHeadPosition() & 0xFFFFFFFFL) >= framesWritten;
+            } catch (IllegalStateException e) {
+                return false;
+            }
+        }
+
+        private void noteStall(long ms) {
+            long now = System.currentTimeMillis();
+            if (slowSent || ms < STALL_MS || now - runStart > STALL_WINDOW_MS) return;
+            if (++stalls < STALLS_FOR_SLOW) return;
+            slowSent = true;
+            final int g = myGen;
+            main.post(() -> {
+                if (g == gen) emitRaw("voice", new JSObject().put("voiceId", voice).put("loading", false).put("slow", true));
+            });
+        }
+
+        private void writeLoop() {
+            Synth synth = Synth.get(ReaderService.this);
+            AudioTrack t = null;
+            runStart = System.currentTimeMillis();
+            feedSentence = from;
+            try {
+                topUp(synth, from);
+                Piece p;
+                while (!dead && (p = queue.poll()) != null) {
+                    topUp(synth, p.sentence); // keep the next chunks being made while this one is waited for and played
+                    Synth.Pcm pcm = await(p.pcm);
                     if (dead) break;
                     if (t == null) {
                         sampleRate = pcm.sampleRate;
                         t = buildTrack(pcm.sampleRate);
                         track = t;
                         if (dead) break;
-                        if (stretch && !setTrackSpeed(t, vRate)) {
+                        if (stretch && !setTrackSpeed(t, trackSpeed())) {
                             // This phone will not stretch the track. Make the speed into the audio instead.
                             paramsOk = false;
                             dead = true;
@@ -814,14 +946,22 @@ public class ReaderService extends Service {
                         main.post(this::applyVolume);
                     }
                     long start = framesWritten;
-                    int pauseMs = i < myPauses.size() && myPauses.get(i) >= 0 ? myPauses.get(i) : DEFAULT_PAUSE_MS;
                     int speechFrames = pcm.samples.length;
-                    // The track plays everything faster at a higher speed, silence too: ask for more of it so a
-                    // pause between paragraphs lasts as long as it did at normal speed.
-                    float pace = stretch ? Math.max(0.5f, vRate) : 1f;
-                    int silenceFrames = (int) ((long) pauseMs * pcm.sampleRate / 1000 * pace);
-                    marks.add(new Mark(start, start + speechFrames + silenceFrames, i,
-                        Synth.estimateWords(myTexts.get(i), (int) pcm.durationMs())));
+                    int silenceFrames = 0;
+                    if (p.last) {
+                        // The sentence's pause goes after its last chunk only.
+                        int pauseMs = p.sentence < myPauses.size() && myPauses.get(p.sentence) >= 0 ? myPauses.get(p.sentence) : DEFAULT_PAUSE_MS;
+                        // The track plays everything faster at a higher speed, silence too: ask for more of it so a
+                        // pause between paragraphs lasts as long as it did at normal speed.
+                        silenceFrames = (int) ((long) pauseMs * pcm.sampleRate / 1000 * trackSpeed());
+                    }
+                    // Word offsets are in the whole sentence: the chunk's own offset is added to the estimate.
+                    int[][] words = Synth.estimateWords(p.text, (int) pcm.durationMs());
+                    for (int[] w : words) {
+                        w[0] += p.offset;
+                        w[1] += p.offset;
+                    }
+                    marks.add(new Mark(start, start + speechFrames + silenceFrames, p.sentence, p.first, words));
                     writeAll(t, pcm.samples, speechFrames);
                     if (silenceFrames > 0) writeAll(t, new short[silenceFrames], silenceFrames);
                 }
@@ -839,7 +979,7 @@ public class ReaderService extends Service {
                     });
                 }
             } finally {
-                for (Future<Synth.Pcm> f : ahead.values()) f.cancel(false);
+                for (Piece q : queue) q.pcm.cancel(false);
                 exec.shutdownNow();
                 if (dead && t != null) {
                     try { t.release(); } catch (RuntimeException ignored) { /* already gone */ }
@@ -873,10 +1013,13 @@ public class ReaderService extends Service {
                 if (next == null || next.startFrame > head) break;
                 marks.poll();
                 current = next;
-                lastWordStart = 0; // a new sentence: no word reached yet
                 markVoiceReady(); // the first sound of a new voice has started
-                emitSentence(next.index, true);
-                publishSession();
+                if (next.first) {
+                    // The first chunk of a sentence is the sentence reaching the listener's ears.
+                    lastWordStart = 0; // a new sentence: no word reached yet
+                    emitSentence(next.index, true);
+                    publishSession();
+                }
             }
             if (current != null) {
                 long localMs = (head - current.startFrame) * 1000L / Math.max(1, sampleRate);

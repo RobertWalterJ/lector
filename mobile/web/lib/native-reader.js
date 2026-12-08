@@ -429,9 +429,9 @@ export class NativeReader {
   }
 
   /** The service is loading a new voice (loading: true), or its first sound has just played (loading: false). */
-  #onVoice({ voiceId, loading } = {}) {
+  #onVoice({ voiceId, loading, slow } = {}) {
     if (this.#sampling) return;
-    this.#emit('voice-status', { voiceId: String(voiceId ?? ''), loading: Boolean(loading) });
+    this.#emit('voice-status', { voiceId: String(voiceId ?? ''), loading: Boolean(loading), slow: Boolean(slow) });
   }
 
   #onWord({ index, start, end } = {}) {

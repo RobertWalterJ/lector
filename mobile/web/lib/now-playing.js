@@ -58,24 +58,49 @@ export function matchingChip(v) {
 const looksLikeCode = (name) => /^[a-z]{2,3}([-_][A-Za-z0-9]+)+$/.test(String(name ?? '').trim());
 
 /**
- * The voices to offer in the Now playing sheet: natural voices that are already installed, the phone's
- * default voice, and the phone voice in use if it is a particular one. Nothing that needs a download.
+ * How a natural voice is described: Kokoro (quality "natural") is the heavier, slower one; Piper (quality "good") is quick.
+ * @param {{quality?: string}} v
+ */
+export function speedNote(v) {
+  return v?.quality === 'natural' ? 'Natural, slower' : 'Natural, quick';
+}
+
+const shortName = (name) => String(name ?? '').replace(/\s*\(.*\)\s*$/, '').trim();
+
+/**
+ * The toast for a voice that cannot keep up: "Bella is too slow on this phone to read without pauses. Cori, Alba and Joe keep up."
+ * Quick voices are the installed Piper ones; "Piper voices" stands in when none is installed yet.
+ * @param {object[]} voices  the reader's list
+ * @param {string} voiceId  the voice that fell behind
+ */
+export function slowVoiceMessage(voices, voiceId) {
+  const list = Array.isArray(voices) ? voices : [];
+  const me = shortName(list.find((v) => v?.id === voiceId)?.name) || 'This voice';
+  const quick = list.filter((v) => v?.engine === 'neural' && String(v.id).startsWith('neural:piper-') && v.installed).map((v) => shortName(v.name)).filter(Boolean);
+  const names = quick.length === 0 ? 'Piper voices'
+    : quick.length === 1 ? quick[0]
+      : `${quick.slice(0, -1).join(', ')} and ${quick.at(-1)}`;
+  return `${me} is too slow on this phone to read without pauses. ${names} ${quick.length === 1 ? 'keeps' : 'keep'} up.`;
+}
+
+/**
+ * The voices to offer in the Now playing sheet: the phone's default voice first, then natural voices that are already installed, and the phone voice in use if it is a particular one. Nothing that needs a download.
  * @param {object[]} voices  the reader's list: [{id, name, engine, installed}]
  * @param {string} selectedId  the voice id in use ('' counts as the phone default)
- * @returns {{id: string, label: string, type: 'Natural' | 'Phone', selected: boolean}[]}
+ * @returns {{id: string, label: string, type: 'Natural' | 'Phone', detail: string, selected: boolean}[]}
  */
 export function installedVoices(voices, selectedId = '') {
   const list = Array.isArray(voices) ? voices : [];
   const current = selectedId || 'system:default';
   const out = [];
   const seen = new Set();
-  const add = (id, label, type) => {
+  const add = (id, label, type, detail = type) => {
     if (!id || seen.has(id)) return;
     seen.add(id);
-    out.push({ id, label, type, selected: id === current });
+    out.push({ id, label, type, detail, selected: id === current });
   };
-  for (const v of list) if (v?.engine === 'neural' && v.installed) add(v.id, String(v.name || 'Natural voice'), 'Natural');
   add('system:default', 'Default voice', 'Phone');
+  for (const v of list) if (v?.engine === 'neural' && v.installed) add(v.id, String(v.name || 'Natural voice'), 'Natural', speedNote(v));
   if (current !== 'system:default' && String(current).startsWith('system:')) {
     const v = list.find((x) => x?.id === current);
     add(current, v && !looksLikeCode(v.name) ? String(v.name) : 'Chosen phone voice', 'Phone');

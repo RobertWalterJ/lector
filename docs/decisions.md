@@ -303,3 +303,19 @@ Lector can update itself from its private repository, so new builds reach the ph
 ## 7 December 2026: natural voices stay on sherpa-onnx 1.x
 
 sherpa-onnx 2.0 removed espeak-ng. The Kokoro v0.19 and Piper voice packs Lector downloads depend on it, so on 2.0.3 every natural voice produced no audio. Tested on a computer with the same packs: 1.13.8 speaks with both, 2.0.3 with neither. Lector is pinned to 1.13.8 (mobile/scripts/fetch-sherpa-onnx.sh). Moving to 2.x would need voice packs that come with a lexicon. Synth.java now treats an empty result as an error, so a silent engine shows a message instead of nothing.
+
+## 8 December 2026: natural voices are made in short chunks (0.8.4)
+
+Benchmark with the exact packs on sherpa-onnx 1.13.8 (4-core x86; a phone is 2 to 4 times slower), real-time factor = synthesis time / audio length:
+
+- **Kokoro int8** (Bella, Michael, Emma): about 0.9 to 1.05, with a model load of 1 to 5 s.
+- **Piper medium** (Alba, Cori, Joe): about 0.06, roughly 15 times faster.
+
+A 10 second sentence therefore took 10 s or more for Kokoro on a computer and 20 to 40 s on a phone, and nothing played until the whole sentence was made. Sentences were also made at speed 1.0 and stretched by the audio track, which left Kokoro further behind above 1.0.
+
+What changed:
+
+- **Chunks.** Each sentence is cut at clause marks (comma, semicolon, colon, dash) or at spaces, never inside a word (`Chunker.java`). The first chunk of a run is at most 6 words so sound starts quickly after play or a voice switch; later chunks are at most 20 words. Chunks are made a few ahead (up to 6, within 3 sentences) and written to the track as each is ready. The sentence's pause follows its last chunk only. The sentence event fires when a sentence's first chunk is heard; word events keep offsets into the whole sentence.
+- **Speed in the audio.** New audio is made at the reading speed. A speed change is still heard at once (the track stretches what was already made), and after the slider has been still for 600 ms the run restarts from the current sentence so new audio is made at the new speed and the track returns to 1.0.
+- **Honest about slow voices.** If the track runs dry twice for 0.7 s or more in the first two minutes of a run, the service sends the `voice` event with `slow: true`, and the app shows one toast per voice per session pointing to the Piper voices. The voice lists say "Natural, slower" (Kokoro) and "Natural, quick" (Piper).
+- **Panel scrolling.** The voice list inside the expanded player panel no longer scrolls on its own; it caught swipes and trapped the panel. The Settings voice list is unchanged.

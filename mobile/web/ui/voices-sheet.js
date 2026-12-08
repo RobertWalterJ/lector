@@ -6,6 +6,7 @@ import { h } from '../../../src/shared/dom.js';
 import { icon } from './icons.js';
 import { openSheet } from './sheet.js';
 import { section } from './quick-sheet.js';
+import { speedNote } from '../lib/now-playing.js';
 
 export const SAMPLE_TEXT = 'Hello. This is how I will read to you.';
 
@@ -33,7 +34,6 @@ export function sizeLabel(mb) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)} GB` : `${Math.round(n)} MB`;
 }
 
-const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 let names = null;
 function languageName(lang) {
   const code = String(lang || '').replace('_', '-');
@@ -101,7 +101,7 @@ export function openVoicesSheet(o) {
         const on = selected === v.id;
         const prog = v.pack ? busy.get(v.pack) : null;
         const mates = packMates(v);
-        const detail = [v.installed ? 'On this phone' : `${sizeLabel(v.sizeMB)} download`, cap(v.quality), languageName(v.lang)].filter(Boolean).join(' · ');
+        const detail = [v.installed ? 'On this phone' : `${sizeLabel(v.sizeMB)} download`, speedNote(v), languageName(v.lang)].filter(Boolean).join(' · ');
         const actions = h('div', { class: 'voice2-actions' });
         const row = h('div', { class: `voice2${on ? ' is-on' : ''}`, attrs: { 'data-voice': v.id } },
           h('div', { class: 'voice2-top' },
