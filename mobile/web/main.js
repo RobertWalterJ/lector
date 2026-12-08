@@ -55,6 +55,7 @@ import { openGoToPage } from './ui/goto-sheet.js';
 import { openSearchSheet } from './ui/search-sheet.js';
 import { openNotesSheet, openNoteEditor } from './ui/notes-sheet.js';
 import { openQuickSheet } from './ui/quick-sheet.js';
+import { openNowPlayingSheet } from './ui/now-playing-sheet.js';
 import { toast } from './ui/toast.js';
 import { openVoicesSheet, SAMPLE_TEXT } from './ui/voices-sheet.js';
 import { openProgressSheet } from './ui/progress-sheet.js';
@@ -186,6 +187,7 @@ const library = createLibrary({
 const reader = createReader({
   onBack: () => showHome(),
   onQuick: () => openQuick(),
+  onSpeed: () => openNowPlaying(),
   onMore: () => openOverflow(),
   onPlay: () => {
     if (finished) finished = false;
@@ -1216,18 +1218,21 @@ async function manageShelf(id) {
 }
 
 // ---- voices ---------------------------------------------------------------------------------------
+/** Switches the voice (live, if reading) and remembers it. `id` is a native voice id such as "neural:..." or "system:default". */
+function chooseVoice(id) {
+  const uri = fromVoiceId(id);
+  currentVoice = uri;
+  prefs = updatePrefs({ voiceURI: uri });
+  controller.setVoice(uri);
+  settings.refreshVoice();
+}
+
 function openVoices() {
   if (controller.kind !== 'native') return;
   openVoicesSheet({
     controller,
     getVoiceId: () => controller.voiceId,
-    onSelect: (id) => {
-      const uri = fromVoiceId(id);
-      currentVoice = uri;
-      prefs = updatePrefs({ voiceURI: uri });
-      controller.setVoice(uri);
-      settings.refreshVoice();
-    },
+    onSelect: (id) => chooseVoice(id),
     onSample: (id) => controller.sample(SAMPLE_TEXT, id),
     onChanged: () => settings.refreshVoice(),
     say: () => {},
@@ -1855,6 +1860,25 @@ function openQuick() {
   });
 }
 
+/** The Now playing sheet: speed and voice, changed while reading. */
+function openNowPlaying(over = {}) {
+  if (!currentId || !controller.doc) return;
+  const native = controller.kind === 'native';
+  openNowPlayingSheet({
+    speed: controller.speed,
+    title: currentItem?.title || '',
+    onSpeed: (v) => setSpeed(v),
+    voices: native ? () => controller.voices() : null,
+    getVoiceId: () => controller.voiceId,
+    onVoice: (id) => chooseVoice(id),
+    onMoreVoices: () => openVoices(),
+    isPlaying: () => controller.state === STATES.PLAYING || controller.state === STATES.PREPARING,
+    sleepLabel: sleep ? (sleep.section !== undefined ? 'End of section' : 'Running') : 'Off',
+    onSleep: () => openSleep(),
+    ...over,
+  });
+}
+
 // ---- sleep timer --------------------------------------------------------------------------------
 let sleep = null; // {until} or {section}
 let sleepTimer = 0;
@@ -2232,6 +2256,7 @@ if (!native) {
     openVoicesWith: (c) => openVoicesSheet({ controller: c, getVoiceId: () => 'system:default', onSelect: () => {}, onSample: async () => {}, onChanged: () => {}, say: () => {} }),
     openShelves,
     newShelf,
+    openNowPlaying,
     exportAudiobook,
     shelves,
     libraryItems: () => libraryItems,

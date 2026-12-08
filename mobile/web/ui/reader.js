@@ -10,10 +10,11 @@ import { createPageView } from './page-view.js';
 import { createBookPane } from './book-pane.js';
 import { wordSpacingFor } from '../lib/prefs.js';
 import { skipLabel, skipSeconds } from '../lib/skip.js';
+import { speedButtonLabel, speedLabel } from '../lib/now-playing.js';
 
 /**
  * @param {{onBack: () => void, onQuick: () => void, onMore: () => void, onPlay: () => void, onPrev: () => void, onNext: () => void,
- *          onSkip: (direction: -1 | 1) => void, onReturn: () => void, onRetry: () => void,
+ *          onSpeed: () => void, onSkip: (direction: -1 | 1) => void, onReturn: () => void, onRetry: () => void,
  *          onSeek: (i: number) => void, previewFor: (i: number) => string,
  *          onPrevSection: () => void, onNextSection: () => void,
  *          onPageTap: (blockIndex: number, offset: number) => void, onPageBlank: () => void, onPageAway: (away: boolean) => void,
@@ -50,6 +51,14 @@ export function createReader(cb) {
   );
 
   const info = h('div', { class: 'transport-info', attrs: { 'aria-live': 'off' } });
+  // The speed, always in reach: tap for the Now playing sheet (speed and voice). Swiping up on the bar does the same.
+  const speedBtn = h('button', { class: 'speed-pill', attrs: { type: 'button', 'aria-haspopup': 'dialog' }, on: { click: () => { haptic(6); cb.onSpeed(); } } }, h('span', { class: 'speed-pill-face', attrs: { 'aria-hidden': 'true' } }));
+  const speedFace = speedBtn.firstChild;
+  function paintSpeedPill(v) {
+    speedFace.textContent = speedLabel(v);
+    speedBtn.setAttribute('aria-label', speedButtonLabel(v));
+  }
+  paintSpeedPill(1);
   // Tap for a sentence, press and hold for a section.
   const skipButton = (label, longLabel, tap, hold) => {
     let timer = 0;
@@ -95,12 +104,32 @@ export function createReader(cb) {
 
   const transport = h('footer', { class: 'transport' },
     scrubber.el,
-    info,
+    h('div', { class: 'transport-meta' }, info, speedBtn),
     h('div', { class: 'transport-row' },
       h('div', { class: 'transport-main' }, skipBack.btn, prevBtn, playBtn, nextBtn, skipFwd.btn),
     ),
     live,
   );
+
+  // Swipe up on the bar (not on the progress line, which is its own drag) to open the Now playing sheet.
+  {
+    let sx = 0, sy = 0, pid = -1, armed = false;
+    transport.addEventListener('pointerdown', (e) => {
+      armed = !e.target.closest?.('.scrubber') && !transport.classList.contains('is-disabled');
+      sx = e.clientX; sy = e.clientY; pid = e.pointerId;
+    });
+    transport.addEventListener('pointermove', (e) => {
+      if (!armed || e.pointerId !== pid) return;
+      const dx = e.clientX - sx;
+      const dy = e.clientY - sy;
+      if (dy < -32 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+        armed = false;
+        haptic(8);
+        cb.onSpeed();
+      }
+    });
+    for (const t of ['pointerup', 'pointercancel']) transport.addEventListener(t, () => { armed = false; });
+  }
 
   const el = h('section', { class: 'screen screen-reader', attrs: { 'aria-label': 'Reader', hidden: true } },
     h('header', { class: 'bar reader-bar' }, backBtn, h('div', { class: 'reader-heading' }, source, title), aaBtn, moreBtn),
@@ -183,7 +212,7 @@ export function createReader(cb) {
       state.hidden = !status;
       area.classList.toggle('has-state', Boolean(status));
       transport.classList.toggle('is-disabled', Boolean(status));
-      for (const b of [skipBack.btn, prevBtn, playBtn, nextBtn, skipFwd.btn, moreBtn]) b.disabled = Boolean(status);
+      for (const b of [skipBack.btn, prevBtn, playBtn, nextBtn, skipFwd.btn, speedBtn, moreBtn]) b.disabled = Boolean(status);
       if (status) { infoText = ''; info.textContent = ''; }
       if (!status) return;
       if (status.kind === 'loading') {
@@ -221,8 +250,9 @@ export function createReader(cb) {
       infoText = total ? `${where} \u00b7 ${left}` : '';
       paintInfo();
     },
-    /** The speed is changed in the Aa menu; nothing on the bar shows it. */
-    setSpeed() {},
+    /** The pill on the bar shows the speed; it opens the Now playing sheet. */
+    setSpeed: paintSpeedPill,
+    focusSpeed: () => speedBtn.focus(),
     setAway(away) {
       returnPill.hidden = !away;
     },

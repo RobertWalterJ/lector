@@ -28,6 +28,7 @@ const PATHS = {
   search: [['circle', { cx: 11, cy: 11, r: 7 }], ['path', { d: 'm21 21-4.3-4.3' }]],
   settings: [['path', { d: 'M12 2v2' }], ['path', { d: 'M12 20v2' }], ['path', { d: 'm4.9 4.9 1.4 1.4' }], ['path', { d: 'm17.7 17.7 1.4 1.4' }], ['path', { d: 'M2 12h2' }], ['path', { d: 'M20 12h2' }], ['path', { d: 'm4.9 19.1 1.4-1.4' }], ['path', { d: 'm17.7 6.3 1.4-1.4' }], ['circle', { cx: 12, cy: 12, r: 4 }]],
   plus: [['path', { d: 'M12 5v14' }], ['path', { d: 'M5 12h14' }]],
+  minus: [['path', { d: 'M5 12h14' }]],
   more: [['circle', { cx: 12, cy: 5, r: 1.6, fill: 'currentColor' }], ['circle', { cx: 12, cy: 12, r: 1.6, fill: 'currentColor' }], ['circle', { cx: 12, cy: 19, r: 1.6, fill: 'currentColor' }]],
   clipboard: [['rect', { x: 8, y: 2, width: 8, height: 4, rx: 1 }], ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }]],
   link: [['path', { d: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7' }], ['path', { d: 'M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7' }]],

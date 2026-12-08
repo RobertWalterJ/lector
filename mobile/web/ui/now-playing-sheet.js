@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Now playing sheet: flips up from the player bar. Speed (big readout, minus and plus, a slider and
+// quick chips) and voice (the ones already on the phone), both applied live while reading.
+import { h } from '../../../src/shared/dom.js';
+import { SPEED } from '../../../src/constants.js';
+import { icon } from './icons.js';
+import { haptic } from './controls.js';
+import { openSheet } from './sheet.js';
+import { section } from './quick-sheet.js';
+import { SPEED_CHIPS, atLimit, clampSpeed, installedVoices, matchingChip, speedLabel, speedNumber, speedWords, stepSpeed } from '../lib/now-playing.js';
+
+const APPLY_EVERY_MS = 120;
+
+/**
+ * @param {{speed: number, title?: string, onSpeed: (v: number) => void,
+ *   voices?: (() => Promise<object[]>) | null, getVoiceId?: () => string, onVoice?: (id: string) => void,
+ *   onMoreVoices?: () => void, sleepLabel?: string, onSleep?: () => void, isPlaying?: () => boolean}} o
+ *   `voices` is null when the reader cannot list voices (a browser preview); the Voice part is then left out.
+ */
+export function openNowPlayingSheet(o) {
+  return openSheet({
+    title: 'Now playing',
+    small: true,
+    build(body, api) {
+      if (o.title) api.setSub(o.title);
+      let speed = clampSpeed(o.speed);
+
+      // ---- speed
+      const readout = h('div', { class: 'np-readout', attrs: { 'aria-hidden': 'true' } });
+      const minus = h('button', { class: 'np-step', attrs: { type: 'button', 'aria-label': 'Slower by 0.1' }, on: { click: () => change(stepSpeed(speed, -1), true) } }, icon('minus', 24));
+      const plus = h('button', { class: 'np-step', attrs: { type: 'button', 'aria-label': 'Faster by 0.1' }, on: { click: () => change(stepSpeed(speed, 1), true) } }, icon('plus', 24));
+      const slider = h('input', { class: 'np-slider', attrs: { type: 'range', min: String(SPEED.MIN), max: String(SPEED.MAX), step: String(SPEED.STEP), 'aria-label': 'Reading speed' } });
+      const chips = SPEED_CHIPS.map((c) => h('button', { class: 'np-chip', attrs: { type: 'button', 'aria-label': `${speedNumber(c)} times` }, text: speedLabel(c), on: { click: () => change(c, true) } }));
+      const live = h('div', { class: 'visually-hidden', attrs: { role: 'status', 'aria-live': 'polite' } });
+
+      // The engine hears a change at the next sentence; a drag on the slider is passed on a few times a
+      // second, with the last value always delivered.
+      let lastApplied = 0;
+      let trailing = 0;
+      function apply(v) {
+        clearTimeout(trailing);
+        trailing = 0;
+        lastApplied = Date.now();
+        o.onSpeed(v);
+      }
+      function applySoon(v) {
+        const wait = APPLY_EVERY_MS - (Date.now() - lastApplied);
+        clearTimeout(trailing);
+        if (wait <= 0) apply(v);
+        else trailing = setTimeout(() => apply(v), wait);
+      }
+
+      function paintSpeed() {
+        readout.textContent = speedLabel(speed);
+        slider.value = String(speed);
+        slider.style.setProperty('--p', `${((speed - SPEED.MIN) / (SPEED.MAX - SPEED.MIN)) * 100}%`);
+        slider.setAttribute('aria-valuetext', speedWords(speed));
+        minus.disabled = atLimit(speed, -1);
+        plus.disabled = atLimit(speed, 1);
+        const on = matchingChip(speed);
+        chips.forEach((b, i) => b.setAttribute('aria-pressed', String(SPEED_CHIPS[i] === on)));
+      }
+      function change(v, immediate) {
+        const next = clampSpeed(v);
+        if (next === speed) return;
+        speed = next;
+        haptic(6);
+        paintSpeed();
+        if (immediate) apply(next); else applySoon(next);
+        live.textContent = `Speed ${speedWords(next)}`;
+      }
+      slider.addEventListener('input', () => change(slider.value, false));
+      slider.addEventListener('change', () => apply(speed));
+      paintSpeed();
+
+      const speedBlock = section('Speed',
+        h('div', { class: 'np-speed' }, minus, readout, plus),
+        slider,
+        h('div', { class: 'np-chips' }, chips),
+      );
+      speedBlock.classList.add('np-section');
+      body.classList.add('np-body');
+      body.append(speedBlock, live);
+
+      // ---- voice
+      if (o.voices) {
+        const box = h('div', { class: 'voice-list np-voices', attrs: { role: 'radiogroup', 'aria-label': 'Voice' } });
+        const note = h('p', { class: 'np-note', attrs: { role: 'status', 'aria-live': 'polite' } });
+        const more = h('button', { class: 'btn-text np-more', attrs: { type: 'button' }, text: 'More voices', on: { click: () => { api.close(); o.onMoreVoices?.(); } } });
+        const voiceBlock = section('Voice', box, note, h('div', { class: 'np-more-row' }, more));
+        voiceBlock.classList.add('np-section');
+        box.append(h('p', { class: 'muted pad', text: 'Looking for voices…' }));
+        body.append(voiceBlock);
+        let loaded = [];
+        const paintVoices = () => {
+          const list = installedVoices(loaded, o.getVoiceId?.() ?? '');
+          box.replaceChildren(...list.map((v) => h('button', {
+            class: 'voice-row', attrs: { type: 'button', role: 'radio', 'aria-checked': String(v.selected), 'data-voice': v.id },
+            on: { click: () => pick(v) },
+          },
+          h('span', { class: 'voice-name' }, h('span', { class: 'voice-label', text: v.label }), h('span', { class: 'voice-detail', text: v.type })),
+          v.selected ? h('span', { class: 'voice-check', attrs: { 'aria-hidden': 'true' } }, icon('check', 22)) : null)));
+        };
+        const pick = (v) => {
+          if (v.selected) return;
+          haptic(6);
+          o.onVoice?.(v.id);
+          note.textContent = o.isPlaying?.() ? `${v.label} will start at the next sentence.` : `${v.label} will read when you press play.`;
+          paintVoices();
+          box.querySelector('[aria-checked="true"]')?.focus({ preventScroll: true });
+        };
+        Promise.resolve(o.voices()).then((list) => { loaded = Array.isArray(list) ? list : []; paintVoices(); })
+          .catch(() => { loaded = []; paintVoices(); });
+      }
+
+      // ---- sleep timer (a quiet row: it opens the same list as the menu)
+      if (o.onSleep) {
+        body.append(h('button', { class: 'np-row', attrs: { type: 'button' }, on: { click: () => { api.close(); o.onSleep(); } } },
+          h('span', { class: 'np-row-ic', attrs: { 'aria-hidden': 'true' } }, icon('timer', 22)),
+          h('span', { class: 'np-row-text' }, h('span', { class: 'voice-label', text: 'Sleep timer' }), h('span', { class: 'voice-detail', text: o.sleepLabel || 'Off' })),
+          h('span', { class: 'np-row-go', attrs: { 'aria-hidden': 'true' } }, icon('chevron', 20))));
+      }
+    },
+    onClose: () => {},
+  });
+}

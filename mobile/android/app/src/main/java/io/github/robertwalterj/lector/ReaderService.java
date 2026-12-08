@@ -156,6 +156,8 @@ public class ReaderService extends Service {
     private int lastWordStart; // start of the last word reached in the current sentence
     private boolean sysPauseAfterSentence;
     private String appliedVoice = "";
+    private boolean sysRetunePending; // a new speed or voice is waiting for the sentence being heard to end
+    private int sysRetuneIdx;         // the sentence that was being heard (or the first one heard since) when it was asked for
 
     // =========================================================================================
     // Service lifecycle
@@ -332,27 +334,80 @@ public class ReaderService extends Service {
         });
     }
 
+    /**
+     * A new speed, heard at the next sentence at the latest while reading. The sentence being heard is not
+     * restarted. Neural: the sentences made ahead with the old speed are dropped and made again. System voice:
+     * the engine has already queued a few sentences at the old speed and cannot drop single ones, so the queue
+     * is flushed when the current sentence ends and the next one is spoken at the new speed.
+     */
     void setRate(float speed) {
         main.post(() -> {
-            rate = clampRate(speed);
+            float next = clampRate(speed);
+            if (next == rate) return;
+            rate = next;
             vRate = rate;
+            if (handOverInFlight()) return; // the restart that is already coming reads the new speed
+            if ("playing".equals(state)) {
+                if (Synth.isNeural(voiceId) && run != null && !run.dead) {
+                    run.retune(voiceId, rate);
+                    return;
+                }
+                if (!Synth.isNeural(voiceId) && ttsReady) {
+                    tts.setSpeechRate(rate); // sentences queued from now on use it
+                    flushSystemAtSentenceEnd();
+                    return;
+                }
+            }
             restartIfPlaying();
         });
     }
 
+    /**
+     * A new voice, heard at the next sentence at the latest while reading, without losing the place. The
+     * sentence being heard plays to its end. Neural to neural is seamless; a switch between a neural and a
+     * phone voice (or between neural voices of different sample rates) waits for the buffered audio to
+     * finish, then carries on from the next sentence.
+     */
     void setVoice(String voice) {
         main.post(() -> {
             String next = voice == null || voice.isEmpty() ? "system:default" : voice;
             if (next.equals(voiceId)) return;
             boolean wasPlaying = "playing".equals(state);
-            killRun();
-            stopSystem();
+            boolean wasNeural = Synth.isNeural(voiceId);
+            boolean inFlight = handOverInFlight();
             voiceId = next;
             vVoice = next;
             appliedVoice = "";
+            if (inFlight) return; // the restart that is already coming reads the new voice
+            if (wasPlaying && !texts.isEmpty()) {
+                if (wasNeural && run != null && !run.dead) {
+                    if (run.writerDone) return; // the last sentence is playing; nothing more to change
+                    if (Synth.isNeural(next) && Synth.isInstalled(this, next)) run.retune(next, rate);
+                    else run.requestHandOver();
+                    return;
+                }
+                if (!wasNeural && ttsReady) {
+                    flushSystemAtSentenceEnd();
+                    return;
+                }
+            }
+            killRun();
+            stopSystem();
             sysOffset = 0;
             if (wasPlaying) startBackend(index, 0);
         });
+    }
+
+    /** True while a neural run is waiting for its buffer to drain before it hands over to a new back end. */
+    private boolean handOverInFlight() {
+        NeuralRun r = run;
+        return r != null && !r.dead && r.handOverRequested;
+    }
+
+    /** System voice: at the end of the sentence being heard, drop what the engine queued and start again with the current voice and speed. */
+    private void flushSystemAtSentenceEnd() {
+        sysRetunePending = true;
+        sysRetuneIdx = index;
     }
 
     void stop() {
@@ -466,6 +521,7 @@ public class ReaderService extends Service {
 
     private void startBackend(int from, int offset) {
         gen++;
+        sysRetunePending = false;
         if (Synth.isNeural(voiceId)) {
             if (!Synth.isInstalled(this, voiceId)) {
                 emitError("not-installed");
@@ -550,8 +606,13 @@ public class ReaderService extends Service {
 
     private final class NeuralRun {
         final int myGen;
-        final String voice;
-        final float speed;
+        /** Voice and speed for sentences not yet synthesised. Written on the main thread by retune(), read by the writer. */
+        volatile String voice;
+        volatile float speed;
+        /** Bumped (by the main thread only) each time voice, speed or handOver change; the writer compares it with the last one it saw. */
+        volatile int settingsVer;
+        /** Set when the voice moves to another back end: the writer lets what is queued play out, then asks the service to restart. */
+        volatile boolean handOverRequested;
         final int from;
         final List<String> myTexts;
         final List<Integer> myPauses;
@@ -578,6 +639,22 @@ public class ReaderService extends Service {
             writer = new Thread(this::writeLoop, "lector-reader-writer");
             writer.setPriority(Thread.NORM_PRIORITY + 1);
             writer.start();
+        }
+
+        /**
+         * Main thread. New voice or speed for everything not yet written to the track. The sentence being heard
+         * plays to its end; the writer drops the sentences it had synthesised ahead and makes them again.
+         */
+        void retune(String newVoice, float newSpeed) {
+            voice = newVoice;
+            speed = newSpeed;
+            settingsVer++; // single writer (the main thread), so the plain increment is safe
+        }
+
+        /** Main thread. Let what is already queued finish, then the service restarts the next sentence on the current back end. */
+        void requestHandOver() {
+            handOverRequested = true;
+            settingsVer++;
         }
 
         void pause() {
@@ -623,18 +700,43 @@ public class ReaderService extends Service {
             Synth synth = Synth.get(ReaderService.this);
             Map<Integer, Future<Synth.Pcm>> ahead = new HashMap<>();
             AudioTrack t = null;
+            int seen = settingsVer;
             try {
                 int n = myTexts.size();
                 for (int i = from; i < n && !dead; i++) {
+                    int ver = settingsVer;
+                    if (ver != seen) {
+                        // The voice or speed changed. Sentences made ahead with the old settings have not
+                        // started playing, so drop them; the sentence being heard is not touched.
+                        seen = ver;
+                        for (Future<Synth.Pcm> f : ahead.values()) f.cancel(false);
+                        ahead.clear();
+                        if (handOverRequested) {
+                            handOver(i);
+                            return;
+                        }
+                    }
+                    final String v = voice;
+                    final float s = speed;
                     for (int k = 0; k <= NEURAL_AHEAD && i + k < n; k++) {
                         final int at = i + k;
                         if (!ahead.containsKey(at)) {
                             final String text = myTexts.get(at);
-                            ahead.put(at, synthExec.submit(() -> synth.synthesize(text, voice, speed)));
+                            ahead.put(at, synthExec.submit(() -> synth.synthesize(text, v, s)));
                         }
                     }
                     Synth.Pcm pcm = ahead.remove(i).get();
                     if (dead) break;
+                    if (seen != settingsVer) {
+                        // Changed while this sentence was being made, and it has not started: make it again.
+                        i--;
+                        continue;
+                    }
+                    if (t != null && pcm.sampleRate != sampleRate) {
+                        // The new voice runs at another sample rate, which this track cannot play.
+                        handOver(i);
+                        return;
+                    }
                     if (t == null) {
                         sampleRate = pcm.sampleRate;
                         t = buildTrack(pcm.sampleRate);
@@ -671,6 +773,37 @@ public class ReaderService extends Service {
                     try { t.release(); } catch (RuntimeException ignored) { /* already gone */ }
                 }
             }
+        }
+
+        /**
+         * Writer thread. Waits until everything already written has been heard, then asks the main thread to
+         * start a new run at sentence `at` (the back end or sample rate changed). The sentence in the buffer
+         * is never cut off; the only cost is a short pause while the next one is made.
+         */
+        private void handOver(final int at) throws InterruptedException {
+            AudioTrack t = track;
+            while (!dead && t != null) {
+                long head;
+                try {
+                    head = t.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+                } catch (IllegalStateException e) {
+                    break;
+                }
+                if (head >= framesWritten) break;
+                Thread.sleep(20);
+            }
+            if (dead) return;
+            final int g = myGen;
+            final NeuralRun self = this;
+            main.post(() -> {
+                if (g != gen || run != self || self.dead) return;
+                killRun();
+                if (t != null) {
+                    try { t.release(); } catch (RuntimeException ignored) { /* already gone */ }
+                }
+                if ("playing".equals(state)) startBackend(at, 0);
+                else index = Math.max(0, Math.min(at, Math.max(0, texts.size() - 1)));
+            });
         }
 
         private void writeAll(AudioTrack t, short[] data, int len) {
@@ -889,6 +1022,7 @@ public class ReaderService extends Service {
         if (p == null) return;
         main.post(() -> {
             if (p[0] != gen || !"playing".equals(state)) return;
+            if (sysRetunePending && p[1] > sysRetuneIdx) sysRetuneIdx = p[1]; // a sentence began before the flush: let it finish
             if (p[1] != index || p[2] == 0) {
                 lastWordStart = p[2];
                 emitSentence(p[1], true);
@@ -915,6 +1049,12 @@ public class ReaderService extends Service {
             if (p[0] != gen || !"playing".equals(state) || p[3] != 1) return;
             if (p[1] >= texts.size() - 1) {
                 finished();
+            } else if (sysRetunePending && !sysPauseAfterSentence && p[1] >= sysRetuneIdx) {
+                // The sentence that was playing when the speed or voice changed has ended: the engine's queue
+                // still holds sentences at the old settings. Drop them and carry on from the next one.
+                sysRetunePending = false;
+                stopSystem();
+                startBackend(p[1] + 1, 0);
             } else if (sysPauseAfterSentence) {
                 sysPauseAfterSentence = false;
                 index = p[1] + 1;

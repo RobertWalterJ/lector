@@ -4,6 +4,7 @@ import { h } from '../../../src/shared/dom.js';
 import { READER, SPEED } from '../../../src/constants.js';
 import { detent, segmented } from './controls.js';
 import { openSheet } from './sheet.js';
+import { speedLabel } from '../lib/now-playing.js';
 
 export const PAGE_SWATCH = { white: '#FFFFFF', paper: '#FBF8F1', mist: '#EAF1F8', night: '#14171C' };
 export const PAGE_OPTIONS = ['white', 'paper', 'mist', 'night'].map((id) => ({ value: id, label: id[0].toUpperCase() + id.slice(1), swatch: PAGE_SWATCH[id], sample: { bg: PAGE_SWATCH[id], ink: id === 'night' ? '#E8E6E1' : '#1D2433' } }));
@@ -24,7 +25,9 @@ export function openQuickSheet(o) {
     small: true,
     build(body, api) {
       let prefs = { ...o.prefs };
-      const speed = segmented({ label: 'Speed', options: SPEED.PRESETS.map((v) => ({ value: v, label: `${v.toFixed(1)}×`, aria: `${v.toFixed(1)} times` })), value: o.speed, onChange: (v) => o.onSpeed(v) });
+      // The chips are the quick choices; a speed set finely in Now playing (1.1×) shows in the heading.
+      const speedValue = h('span', { class: 'label-value', text: speedLabel(o.speed) });
+      const speed = segmented({ label: 'Speed', options: SPEED.PRESETS.map((v) => ({ value: v, label: `${v.toFixed(1)}×`, aria: `${v.toFixed(1)} times` })), value: o.speed, onChange: (v) => { speedValue.textContent = speedLabel(v); o.onSpeed(v); } });
       const page = segmented({ label: 'Page colour', options: PAGE_OPTIONS, value: prefs.background, onChange: (v) => { prefs = { ...prefs, ...o.onPrefs({ background: v }) }; } });
       const r = READER.RANGES.size;
       const val = h('span', { class: 'scale-value', text: `${prefs.size} px` });
@@ -50,9 +53,11 @@ export function openQuickSheet(o) {
         viewSection = section('View', seg, note);
         page.addEventListener('click', () => setTimeout(() => paintNote(now), 0));
       }
+      const speedSection = section('Speed', speed);
+      speedSection.querySelector('.label').append(' ', speedValue);
       body.append(
         ...(viewSection ? [viewSection] : []),
-        section('Speed', speed),
+        speedSection,
         section('Text size', h('div', { class: 'scale-row' }, size, val)),
         section('Page', page),
         h('div', { class: 'center', attrs: { style: 'margin-top:24px' } }, h('button', { class: 'btn-text', attrs: { type: 'button' }, text: 'More in Settings', on: { click: () => { api.close(); o.onMore(); } } })),
