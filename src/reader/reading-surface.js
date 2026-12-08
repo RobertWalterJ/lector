@@ -38,6 +38,7 @@ export class ReadingSurface {
   #current = null; // current sentence
   #autoScroll = true;
   #awayPaused = false;
+  #cover = 0;
   #programmaticUntil = 0;
   #onAway = () => {};
   #renderToken = 0;
@@ -147,13 +148,26 @@ export class ReadingSurface {
     return range?.getBoundingClientRect() ?? null;
   }
 
+  /**
+   * Pixels along the bottom that something (the expanded player panel) covers. The current sentence is
+   * kept in the part that is still showing, and scrolled there when the cover grows.
+   */
+  setCover(px) {
+    const next = Math.max(0, Math.round(px) || 0);
+    const grew = next > this.#cover;
+    this.#cover = next;
+    if (grew && next > 0 && this.#current) this.#scrollToCurrent(false);
+  }
+
   #scrollToCurrent(force = false) {
     const rect = this.#currentRect();
     if (!rect) return;
-    const box = this.#root.getBoundingClientRect();
+    const full = this.#root.getBoundingClientRect();
+    const showing = Math.max(80, full.height - this.#cover);
+    const box = { top: full.top, height: showing };
     const upperThird = box.top + box.height / 3;
     // Leave a sentence alone while it sits in the upper half, so the page does not twitch.
-    const inComfortZone = rect.top >= box.top + 8 && rect.bottom <= box.top + box.height * 0.55;
+    const inComfortZone = rect.top >= box.top + 8 && rect.bottom <= box.top + box.height * (this.#cover ? 0.9 : 0.55);
     if (inComfortZone && !force) return;
     const delta = rect.top - upperThird;
     this.#programmaticUntil = performance.now() + 700;

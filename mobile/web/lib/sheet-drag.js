@@ -65,6 +65,35 @@ export function settleMs(remaining, velocity = 0) {
   return Math.round(Math.min(300, Math.max(220, 300 - (1 - r) * 40 - v * 30)));
 }
 
+// ---- the expanding player panel ---------------------------------------------------------------------
+
+/** The expanded panel is at most this share of the screen's height. */
+export const MAX_PANEL_FRACTION = 0.75;
+
+/**
+ * How tall the extra controls under the transport row are: all of their content, but never more than
+ * the panel's share of the screen once the transport part (`head`) is counted. The rest scrolls inside.
+ */
+export function extraHeightFor({ content, head, viewport }) {
+  const room = Math.max(0, viewport * MAX_PANEL_FRACTION - head);
+  return Math.max(0, Math.min(Number.isFinite(content) ? content : 0, room));
+}
+
+/**
+ * Where the panel is (0 collapsed, 1 expanded) after a finger has moved `travel` pixels up (positive)
+ * or down (negative) from where the drag began at `start`. One to one with the finger.
+ */
+export function panelProgress(start, travelUp, extra) {
+  if (!(extra > 0) || !Number.isFinite(travelUp)) return Math.min(1, Math.max(0, start));
+  return Math.min(1, Math.max(0, start + travelUp / extra));
+}
+
+/** Settles open (true) or shut (false) on release. `travel` and `velocity` are in the direction of the drag. */
+export function settleOpen({ startedOpen, travel, extra, velocity }) {
+  const commit = shouldCommit({ travel, height: extra, velocity });
+  return startedOpen ? !commit : commit;
+}
+
 // ---- the hint ---------------------------------------------------------------------------------------
 
 export const HINT_COUNT_KEY = 'lector-pull-hint-count';

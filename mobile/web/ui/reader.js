@@ -8,15 +8,16 @@ import { haptic } from './controls.js';
 import { createScrubber } from './scrubber.js';
 import { createPageView } from './page-view.js';
 import { createBookPane } from './book-pane.js';
-import { trackVerticalDrag } from './drag-track.js';
+import { createTransportPanel } from './transport-panel.js';
 import { wordSpacingFor } from '../lib/prefs.js';
-import { markPullLearned, progressFor, shouldCommit, takeHint } from '../lib/sheet-drag.js';
+import { takeHint } from '../lib/sheet-drag.js';
 import { skipLabel, skipSeconds } from '../lib/skip.js';
 import { speedButtonLabel, speedLabel } from '../lib/now-playing.js';
 
 /**
  * @param {{onBack: () => void, onQuick: () => void, onMore: () => void, onPlay: () => void, onPrev: () => void, onNext: () => void,
- *          onSpeed: () => void, onPullStart?: () => ({setProgress: (p: number) => void, release: (open: boolean, v?: number) => void, height: () => number} | null),
+ *          onBuildOptions: (into: HTMLElement, collapse: () => void) => ({destroy: () => void, speedBlock?: HTMLElement} | null),
+ *          onCover?: (px: number) => void,
  *          onSkip: (direction: -1 | 1) => void, onReturn: () => void, onRetry: () => void,
  *          onSeek: (i: number) => void, previewFor: (i: number) => string,
  *          onPrevSection: () => void, onNextSection: () => void,
@@ -54,8 +55,8 @@ export function createReader(cb) {
   );
 
   const info = h('div', { class: 'transport-info', attrs: { 'aria-live': 'off' } });
-  // The speed, always in reach: tap for the Now playing sheet (speed and voice). Swiping up on the bar does the same.
-  const speedBtn = h('button', { class: 'speed-pill', attrs: { type: 'button', 'aria-haspopup': 'dialog' }, on: { click: () => { haptic(6); cb.onSpeed(); } } }, h('span', { class: 'speed-pill-face', attrs: { 'aria-hidden': 'true' } }));
+  // The speed, always in reach: tap to open the playback options (speed first). Swiping up on the bar does the same.
+  const speedBtn = h('button', { class: 'speed-pill', attrs: { type: 'button' }, on: { click: () => { haptic(6); panelCtl.expand({ toSpeed: true }); } } }, h('span', { class: 'speed-pill-face', attrs: { 'aria-hidden': 'true' } }));
   const speedFace = speedBtn.firstChild;
   function paintSpeedPill(v) {
     speedFace.textContent = speedLabel(v);
@@ -105,14 +106,15 @@ export function createReader(cb) {
   const scrubber = createScrubber({ onSeek: (i) => cb.onSeek(i), previewFor: (i) => cb.previewFor(i) });
   const live = h('div', { class: 'visually-hidden', attrs: { 'aria-live': 'polite', role: 'status' } });
 
-  // The grab handle at the top edge of the bar: tap it, or pull it up, for the Now playing sheet.
-  const pullBtn = h('button', { class: 'pull-handle', attrs: { type: 'button', 'aria-label': 'Show playback options', 'aria-haspopup': 'dialog' }, on: { click: () => { if (pulled) return; haptic(6); cb.onSpeed(); } } },
+  // The grab handle at the top edge of the bar: tap it, or pull it up, and the bar grows into the full player.
+  const optionsId = 'playback-options';
+  const pullBtn = h('button', { class: 'pull-handle', attrs: { type: 'button', 'aria-label': 'Show playback options', 'aria-expanded': 'false', 'aria-controls': optionsId } },
     h('span', { class: 'pull-bar', attrs: { 'aria-hidden': 'true' } }),
     h('span', { class: 'pull-hint', attrs: { 'aria-hidden': 'true' } }, icon('chevronUp', 18)));
-  let pulled = false; // a pull has just ended on the handle: the click that follows is not a tap
   let hintTimer = 0;
 
-  const transport = h('footer', { class: 'transport' },
+  // The bar (handle, progress line, info line, transport row) is the top of the panel; the options sit under it.
+  const head = h('div', { class: 'transport-head' },
     pullBtn,
     scrubber.el,
     h('div', { class: 'transport-meta' }, info, speedBtn),
@@ -121,41 +123,20 @@ export function createReader(cb) {
     ),
     live,
   );
+  const optionsContent = h('div', { class: 'np-content' });
+  const extra = h('div', { class: 'transport-extra', attrs: { id: optionsId, role: 'region', 'aria-label': 'Playback options', tabindex: '-1', inert: '' } }, optionsContent);
+  const panel = h('div', { class: 'transport-panel' }, head, extra);
+  const transport = h('footer', { class: 'transport' }, panel);
+  const dim = h('div', { class: 'reader-dim', attrs: { 'aria-hidden': 'true' } });
+  area.append(dim);
 
-  // A finger on the bar (not on its buttons, the progress line or the slider) pulls the Now playing sheet up
-  // with it. The sheet follows one to one; on release it opens past about a third of its height or on a flick.
-  {
-    let sheet = null;
-    trackVerticalDrag(transport, {
-      direction: 'up',
-      shouldStart: (e) => !transport.classList.contains('is-disabled')
-        && !e.target.closest?.('.scrubber, input, button:not(.pull-handle)'),
-      onStart: () => {
-        sheet = cb.onPullStart?.() ?? null;
-        if (!sheet) return false;
-        pulled = true;
-        return true;
-      },
-      onMove: (travel) => sheet?.setProgress(progressFor(travel, sheet.height())),
-      onEnd: (travel, v) => {
-        if (!sheet) return;
-        const open = shouldCommit({ travel, height: sheet.height(), velocity: v });
-        sheet.release(open, Math.abs(v));
-        if (open) {
-          haptic(8);
-          markPullLearned(localStorage);
-          pullBtn.classList.remove('is-hinting');
-        }
-        sheet = null;
-        setTimeout(() => { pulled = false; }, 60);
-      },
-      onCancel: () => {
-        sheet?.release(false, 0);
-        sheet = null;
-        pulled = false;
-      },
-    });
-  }
+  const panelCtl = createTransportPanel({
+    transport, panel, head, extra, content: optionsContent, scrim: dim, handle: pullBtn,
+    viewport: () => el.clientHeight || innerHeight,
+    build: () => cb.onBuildOptions(optionsContent, () => panelCtl.close()),
+    onCover: (px) => cb.onCover?.(px),
+    onOpened: () => pullBtn.classList.remove('is-hinting'),
+  });
 
   const el = h('section', { class: 'screen screen-reader', attrs: { 'aria-label': 'Reader', hidden: true } },
     h('header', { class: 'bar reader-bar' }, backBtn, h('div', { class: 'reader-heading' }, source, title), aaBtn, moreBtn),
@@ -238,6 +219,7 @@ export function createReader(cb) {
       state.hidden = !status;
       area.classList.toggle('has-state', Boolean(status));
       transport.classList.toggle('is-disabled', Boolean(status));
+      if (status) panelCtl.close({ instant: true });
       for (const b of [skipBack.btn, prevBtn, playBtn, nextBtn, skipFwd.btn, speedBtn, pullBtn, moreBtn]) b.disabled = Boolean(status);
       if (status) { infoText = ''; info.textContent = ''; }
       if (!status) return;
@@ -279,6 +261,11 @@ export function createReader(cb) {
     /** The pill on the bar shows the speed; it opens the Now playing sheet. */
     setSpeed: paintSpeedPill,
     focusSpeed: () => speedBtn.focus(),
+    /** True when the panel is open (the back button folds it away first). */
+    get panelOpen() { return panelCtl.isOpen(); },
+    /** Folds the options away. Returns true when it was open. */
+    collapsePanel: (opts) => panelCtl.close(opts),
+    expandPanel: (opts) => panelCtl.expand(opts),
     /** The chevron nudge over the handle: the first few times the reader opens, until the sheet has been pulled up once. */
     showPullHint() {
       if (!takeHint(localStorage)) return;

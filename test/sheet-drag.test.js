@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
 import {
-  COMMIT_FRACTION, DRAG_SLOP, FLICK_SPEED, HINT_COUNT_KEY, HINT_LEARNED_KEY, HINT_MAX_SHOWS,
+  COMMIT_FRACTION, DRAG_SLOP, MAX_PANEL_FRACTION, extraHeightFor, panelProgress, settleOpen, FLICK_SPEED, HINT_COUNT_KEY, HINT_LEARNED_KEY, HINT_MAX_SHOWS,
   isPull, markPullLearned, progressFor, pushSample, readHint, settleMs, shouldCommit, shouldShowHint, takeHint, travelOf, velocityOf,
 } from '../mobile/web/lib/sheet-drag.js';
 import { createScreenKeeper, keepScreenWanted } from '../mobile/web/lib/keep-screen.js';
@@ -137,5 +137,30 @@ describe('voice loading line', () => {
   it('names the voice', () => {
     expect(voiceLoadingText('Emma')).toBe('Loading Emma…');
     expect(voiceLoadingText('')).toBe('Loading voice…');
+  });
+});
+
+describe('the expanding player panel', () => {
+  it('caps the extra controls so the whole panel is at most 75% of the screen', () => {
+    expect(MAX_PANEL_FRACTION).toBe(0.75);
+    expect(extraHeightFor({ content: 650, head: 206, viewport: 860 })).toBeCloseTo(439, 5);
+    expect(extraHeightFor({ content: 200, head: 206, viewport: 860 })).toBe(200); // short content takes what it needs
+    expect(extraHeightFor({ content: 500, head: 700, viewport: 800 })).toBe(0); // a tiny screen: nothing to show
+    expect(extraHeightFor({ content: NaN, head: 100, viewport: 800 })).toBe(0);
+  });
+  it('follows the finger one to one from where the drag began', () => {
+    expect(panelProgress(0, 100, 400)).toBe(0.25);
+    expect(panelProgress(1, -100, 400)).toBe(0.75); // pulling down from open
+    expect(panelProgress(0.5, 1000, 400)).toBe(1);
+    expect(panelProgress(0.5, -1000, 400)).toBe(0);
+    expect(panelProgress(0.4, 50, 0)).toBe(0.4);
+  });
+  it('opens past 30% or on an upward flick, and closes the same way when it starts open', () => {
+    expect(settleOpen({ startedOpen: false, travel: 0.31 * 400, extra: 400, velocity: 0 })).toBe(true);
+    expect(settleOpen({ startedOpen: false, travel: 0.2 * 400, extra: 400, velocity: 0 })).toBe(false);
+    expect(settleOpen({ startedOpen: false, travel: 20, extra: 400, velocity: FLICK_SPEED })).toBe(true);
+    expect(settleOpen({ startedOpen: true, travel: 0.31 * 400, extra: 400, velocity: 0 })).toBe(false);
+    expect(settleOpen({ startedOpen: true, travel: 0.1 * 400, extra: 400, velocity: 0 })).toBe(true);
+    expect(settleOpen({ startedOpen: true, travel: 10, extra: 400, velocity: FLICK_SPEED })).toBe(false);
   });
 });

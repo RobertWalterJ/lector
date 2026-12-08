@@ -55,7 +55,7 @@ import { openGoToPage } from './ui/goto-sheet.js';
 import { openSearchSheet } from './ui/search-sheet.js';
 import { openNotesSheet, openNoteEditor } from './ui/notes-sheet.js';
 import { openQuickSheet } from './ui/quick-sheet.js';
-import { openNowPlayingSheet } from './ui/now-playing-sheet.js';
+import { buildPlaybackOptions } from './ui/playback-options.js';
 import { createScreenKeeper, keepScreenWanted } from './lib/keep-screen.js';
 import { toast } from './ui/toast.js';
 import { openVoicesSheet, SAMPLE_TEXT } from './ui/voices-sheet.js';
@@ -199,8 +199,8 @@ const library = createLibrary({
 const reader = createReader({
   onBack: () => showHome(),
   onQuick: () => openQuick(),
-  onSpeed: () => openNowPlaying(),
-  onPullStart: () => openNowPlaying({ manual: true }) ?? null,
+  onBuildOptions: (into, collapse) => buildOptions(into, collapse),
+  onCover: (px) => surface.setCover(px),
   onMore: () => openOverflow(),
   onPlay: () => {
     if (finished) finished = false;
@@ -322,6 +322,7 @@ function applyPrefsPatch(patch) {
 
 function showView(next) {
   view = next;
+  if (next !== 'reader') reader.collapsePanel({ instant: true });
   app.dataset.view = next;
   library.el.hidden = next !== 'library';
   reader.el.hidden = next !== 'reader';
@@ -558,6 +559,7 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   // The lock screen shows the title, the author or site, and the cover when there is one.
   controller.setMeta?.({ title, subtitle: author || (kind === 'url' ? source : ''), artworkPath: cover });
   controller.setDocument(doc, startAt);
+  reader.collapsePanel({ instant: true });
   showView('reader');
   reader.showPullHint();
   await surface.render(doc);
@@ -1887,13 +1889,14 @@ function openQuick() {
   });
 }
 
-/** The Now playing sheet: speed and voice, changed while reading. */
-function openNowPlaying(over = {}) {
+/** The playback options under the player bar: speed and voice, changed while reading. Null when nothing is open. */
+let optionsOverride = null; // a test stands in for the phone's voices
+function buildOptions(into, collapse) {
   if (!currentId || !controller.doc) return null;
   const native = controller.kind === 'native';
-  return openNowPlayingSheet({
+  return buildPlaybackOptions(into, {
     speed: controller.speed,
-    title: currentItem?.title || '',
+    collapse,
     onSpeed: (v) => setSpeed(v),
     voices: native ? () => controller.voices() : null,
     getVoiceId: () => controller.voiceId,
@@ -1905,7 +1908,7 @@ function openNowPlaying(over = {}) {
     onKeepScreenOn: native ? (on) => applyPrefsPatch({ keepScreenOn: on }) : null,
     sleepLabel: sleep ? (sleep.section !== undefined ? 'End of section' : 'Running') : 'Off',
     onSleep: () => openSleep(),
-    ...over,
+    ...optionsOverride,
   });
 }
 
@@ -2224,6 +2227,7 @@ async function takeShared() {
 function goBack() {
   if (closePopover()) return;
   if (closeTop()) return;
+  if (view === 'reader' && reader.collapsePanel({ restoreFocus: true })) return;
   if (view === 'settings') return closeSettings();
   if (view === 'reader') {
     if (reader.focus) return reader.setFocus(false);
@@ -2287,7 +2291,9 @@ if (!native) {
     openVoicesWith: (c) => openVoicesSheet({ controller: c, getVoiceId: () => 'system:default', onSelect: () => {}, onSample: async () => {}, onChanged: () => {}, say: () => {} }),
     openShelves,
     newShelf,
-    openNowPlaying,
+    /** Lets a test stand in for the phone's voices and switches (or pass null). */
+    setOptionsOverride: (o) => { optionsOverride = o; },
+    reader,
     exportAudiobook,
     shelves,
     libraryItems: () => libraryItems,
