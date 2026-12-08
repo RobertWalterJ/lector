@@ -10,6 +10,11 @@ import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig;
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -22,9 +27,11 @@ import java.util.regex.Pattern;
  *   // pcm.samples is mono 16-bit PCM, pcm.sampleRate is 24000 (Kokoro) or 22050 (Piper)
  * </pre>
  *
- * One voice pack is held in memory at a time; asking for a voice from another pack swaps it. Calls are
- * serialised (synchronized), so use one background thread per caller. Only neural voices are handled
- * here: for "system:*" voices use android.speech.tts.TextToSpeech (synthesizeToFile) instead.
+ * Up to two voice packs are held in memory (the least recently used one is let go when a third is asked for),
+ * so switching between two voices, or between a Kokoro speaker and a Piper voice, does not reload a model.
+ * Each pack has its own lock: a sentence being made with one does not hold up the other, and warming a pack
+ * ({@link #warm}) does not block speech from the pack already loaded. Two calls on the same pack are serialised.
+ * Only neural voices are handled here: for "system:*" voices use android.speech.tts.TextToSpeech.
  * Throws IOException("not-installed") if the voice's pack has not been downloaded.
  */
 public final class Synth {
@@ -42,6 +49,25 @@ public final class Synth {
         }
     }
 
+    /** One loaded pack. `lock` is held while it generates or is released, so a release waits for a sentence in progress. */
+    private static final class Engine {
+        final String packId;
+        final OfflineTts tts;
+        final int sampleRate;
+        final Object lock = new Object();
+        boolean released; // guarded by lock
+        volatile long lastUsed;
+        Engine(String packId, OfflineTts tts) {
+            this.packId = packId;
+            this.tts = tts;
+            this.sampleRate = tts.sampleRate();
+            this.lastUsed = System.nanoTime();
+        }
+    }
+
+    /** Packs kept in memory at once. */
+    static final int MAX_ENGINES = 2;
+
     private static Synth shared;
 
     public static synchronized Synth get(Context ctx) {
@@ -50,8 +76,10 @@ public final class Synth {
     }
 
     private final Context ctx;
-    private OfflineTts tts;
-    private String loadedPack = "";
+    /** Loaded packs, by pack id. Guarded by `engines` itself; never held while a model loads or a sentence is made. */
+    private final Map<String, Engine> engines = new HashMap<>();
+    /** One lock per pack id, so two threads asking for the same pack load it once. */
+    private final Map<String, Object> loadLocks = new ConcurrentHashMap<>();
 
     private Synth(Context ctx) {
         this.ctx = ctx;
@@ -67,41 +95,107 @@ public final class Synth {
     }
 
     /** Speed is clamped to 0.5 to 3. Returns silence-free audio; the caller adds any pause it wants. */
-    public synchronized Pcm synthesize(String text, String voiceId, float rate) throws IOException {
+    public Pcm synthesize(String text, String voiceId, float rate) throws IOException {
         VoiceCatalog.Voice v = VoiceCatalog.voice(voiceId);
         if (v == null) throw new IOException("unknown-voice");
-        OfflineTts engine = load(VoiceCatalog.pack(v.pack));
+        VoiceCatalog.Pack pack = VoiceCatalog.pack(v.pack);
         String clean = text == null ? "" : text.trim();
-        if (clean.isEmpty()) return new Pcm(new short[0], engine.sampleRate());
         float speed = Math.max(0.5f, Math.min(3f, rate));
-        GeneratedAudio audio = engine.generate(clean, v.sid, speed);
-        float[] f = audio.getSamples();
-        // An engine that cannot turn the text into sounds returns no samples rather than an error.
-        if (f == null || f.length == 0) throw new IOException("no-audio");
-        short[] out = new short[f.length];
-        for (int i = 0; i < f.length; i++) {
-            float x = f[i] * 32767f;
-            out[i] = (short) (x > 32767f ? 32767 : (x < -32768f ? -32768 : x));
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Engine e = engine(pack);
+            synchronized (e.lock) {
+                if (e.released) continue; // let go by another thread between the lookup and here: look it up again
+                e.lastUsed = System.nanoTime();
+                if (clean.isEmpty()) return new Pcm(new short[0], e.sampleRate);
+                GeneratedAudio audio = e.tts.generate(clean, v.sid, speed);
+                float[] f = audio.getSamples();
+                // An engine that cannot turn the text into sounds returns no samples rather than an error.
+                if (f == null || f.length == 0) throw new IOException("no-audio");
+                short[] out = new short[f.length];
+                for (int i = 0; i < f.length; i++) {
+                    float x = f[i] * 32767f;
+                    out[i] = (short) (x > 32767f ? 32767 : (x < -32768f ? -32768 : x));
+                }
+                return new Pcm(out, audio.getSampleRate());
+            }
         }
-        return new Pcm(out, audio.getSampleRate());
+        throw new IOException("engine-failed: voice engine was unloaded");
     }
 
     /** The sample rate of a voice's pack, loading it if needed (the player needs it before the first sentence). */
-    public synchronized int sampleRate(String voiceId) throws IOException {
+    public int sampleRate(String voiceId) throws IOException {
         VoiceCatalog.Voice v = VoiceCatalog.voice(voiceId);
         if (v == null) throw new IOException("unknown-voice");
-        return load(VoiceCatalog.pack(v.pack)).sampleRate();
+        return engine(VoiceCatalog.pack(v.pack)).sampleRate;
     }
 
-    public synchronized void release() {
-        if (tts != null) tts.release();
-        tts = null;
-        loadedPack = "";
+    /**
+     * Loads a voice's pack ahead of time (a slow call: seconds for a big model; run it on a background thread).
+     * Returns quietly if the voice is unknown, not installed or cannot load; the real call will say why.
+     */
+    public void warm(String voiceId) {
+        try {
+            VoiceCatalog.Voice v = VoiceCatalog.voice(voiceId);
+            if (v != null) engine(VoiceCatalog.pack(v.pack));
+        } catch (IOException | RuntimeException ignored) {
+            // the sentence that needs it reports the failure
+        }
     }
 
-    private OfflineTts load(VoiceCatalog.Pack p) throws IOException {
-        if (tts != null && loadedPack.equals(p.id)) return tts;
-        release();
+    /** Lets every pack go (the files are about to be removed, or the service is closing). Waits for sentences in progress. */
+    public void release() {
+        List<Engine> all;
+        synchronized (engines) {
+            all = new ArrayList<>(engines.values());
+            engines.clear();
+        }
+        for (Engine e : all) free(e);
+    }
+
+    private static void free(Engine e) {
+        synchronized (e.lock) {
+            if (e.released) return;
+            e.released = true;
+            e.tts.release();
+        }
+    }
+
+    /** The loaded engine for a pack, loading it (and letting the least recently used one go) if needed. */
+    private Engine engine(VoiceCatalog.Pack p) throws IOException {
+        Engine have = lookup(p.id);
+        if (have != null) return have;
+        Object gate = loadLocks.computeIfAbsent(p.id, k -> new Object());
+        synchronized (gate) {
+            have = lookup(p.id);
+            if (have != null) return have;
+            Engine built = build(p); // slow, and holds no lock other than this pack's own
+            List<Engine> evict = new ArrayList<>();
+            synchronized (engines) {
+                engines.put(p.id, built);
+                while (engines.size() > MAX_ENGINES) {
+                    Engine oldest = null;
+                    for (Engine e : engines.values()) {
+                        if (e != built && (oldest == null || e.lastUsed < oldest.lastUsed)) oldest = e;
+                    }
+                    if (oldest == null) break;
+                    engines.remove(oldest.packId);
+                    evict.add(oldest);
+                }
+            }
+            for (Engine e : evict) free(e); // outside the map lock: it waits for a sentence in progress
+            return built;
+        }
+    }
+
+    private Engine lookup(String packId) {
+        synchronized (engines) {
+            Engine e = engines.get(packId);
+            if (e != null) e.lastUsed = System.nanoTime();
+            return e;
+        }
+    }
+
+    private Engine build(VoiceCatalog.Pack p) throws IOException {
         if (!VoiceCatalog.installed(ctx, p)) throw new IOException("not-installed");
         File dir = VoiceCatalog.packDir(ctx, p);
         String data = new File(dir, "espeak-ng-data").getPath();
@@ -130,13 +224,10 @@ public final class Synth {
         cfg.setModel(mc);
         cfg.setMaxNumSentences(1);
         try {
-            tts = new OfflineTts(null, cfg); // null: load from files, not from the APK's assets
+            return new Engine(p.id, new OfflineTts(null, cfg)); // null: load from files, not from the APK's assets
         } catch (RuntimeException | UnsatisfiedLinkError e) {
-            tts = null;
             throw new IOException("engine-failed: " + e.getMessage());
         }
-        loadedPack = p.id;
-        return tts;
     }
 
     // ---- word timing estimate -----------------------------------------------------------------

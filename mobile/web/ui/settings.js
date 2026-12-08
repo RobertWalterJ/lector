@@ -176,6 +176,7 @@ export function createSettings(cb) {
           h('p', { class: 'set-sub', text: 'Speed' }), speed,
           h('div', { class: 'set-list' },
             switchRow('Underline each word', 'Follow the voice word by word.', 'wordHighlight'),
+            cb.openVoices ? switchRow('Keep the screen on while reading', 'Uses more battery.', 'keepScreenOn') : null,
             switchRow('Play Up next automatically', 'When an item ends, start the next one in your Up next list.', 'upNextAuto'),
             switchRow('Academic mode for PDFs', 'Skips citations, bracketed numbers and web addresses while reading.', 'academicPdf')),
           h('p', { class: 'set-sub', text: 'Open PDFs and books as' }), pdfView,

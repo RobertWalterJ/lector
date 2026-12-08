@@ -408,3 +408,18 @@ describe('skip events from the lock screen', () => {
     expect(seen).toEqual([-1, 1, 1]);
   });
 });
+
+describe('voice status', () => {
+  it('passes the loading and heard events of a voice change on, but not for a sample', async () => {
+    const plugin = new FakePlugin();
+    const r = new NativeReader(plugin);
+    const seen = [];
+    r.on('voice-status', (e) => seen.push(e));
+    plugin.fire('voice', { voiceId: 'neural:kokoro-bella', loading: true });
+    plugin.fire('voice', { voiceId: 'neural:kokoro-bella', loading: false });
+    expect(seen).toEqual([{ voiceId: 'neural:kokoro-bella', loading: true }, { voiceId: 'neural:kokoro-bella', loading: false }]);
+    await r.sample('Hello.');
+    plugin.fire('voice', { voiceId: 'x', loading: true });
+    expect(seen).toHaveLength(2);
+  });
+});

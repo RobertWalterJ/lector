@@ -56,6 +56,7 @@ import { openSearchSheet } from './ui/search-sheet.js';
 import { openNotesSheet, openNoteEditor } from './ui/notes-sheet.js';
 import { openQuickSheet } from './ui/quick-sheet.js';
 import { openNowPlayingSheet } from './ui/now-playing-sheet.js';
+import { createScreenKeeper, keepScreenWanted } from './lib/keep-screen.js';
 import { toast } from './ui/toast.js';
 import { openVoicesSheet, SAMPLE_TEXT } from './ui/voices-sheet.js';
 import { openProgressSheet } from './ui/progress-sheet.js';
@@ -72,6 +73,17 @@ const Updater = registerPlugin('Updater'); // native only: self-update from the 
 const Reader = registerPlugin('Reader'); // native only: the reading service (natural voices, lock screen, screen off)
 const Exporter = registerPlugin('Exporter'); // native only: audio files, quote cards, quote videos, the share sheet
 const native = Capacitor.isNativePlatform();
+// The screen stays on while reading when the setting is on (the window flag lives in the Reader plugin).
+const screenKeeper = createScreenKeeper((on) => Reader.keepScreenOn({ on }));
+function syncScreen() {
+  screenKeeper.set(keepScreenWanted({
+    pref: prefs.keepScreenOn,
+    native: controller.kind === 'native',
+    reading: controller.state === STATES.PLAYING || controller.state === STATES.PREPARING,
+    view,
+    visible: document.visibilityState === 'visible',
+  }));
+}
 const quiet = (fn) => {
   try {
     const r = fn();
@@ -188,6 +200,7 @@ const reader = createReader({
   onBack: () => showHome(),
   onQuick: () => openQuick(),
   onSpeed: () => openNowPlaying(),
+  onPullStart: () => openNowPlaying({ manual: true }) ?? null,
   onMore: () => openOverflow(),
   onPlay: () => {
     if (finished) finished = false;
@@ -296,6 +309,7 @@ function applyPrefsPatch(patch) {
   prefs = updatePrefs(patch);
   applyAllPrefs();
   if ('skipBy' in patch) reader.setSkip(prefs.skipBy);
+  if ('keepScreenOn' in patch) syncScreen();
   if ('paragraphPauseMs' in patch) controller.setParagraphPause(prefs.paragraphPauseMs);
   if ('keepThirtyDays' in patch) {
     history.setMaxAge(prefs.keepThirtyDays ? 30 : Infinity);
@@ -314,6 +328,7 @@ function showView(next) {
   settings.el.hidden = next !== 'settings';
   paintMini();
   handoff.attach();
+  syncScreen();
 }
 
 async function refreshLibrary() {
@@ -544,6 +559,7 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   controller.setMeta?.({ title, subtitle: author || (kind === 'url' ? source : ''), artworkPath: cover });
   controller.setDocument(doc, startAt);
   showView('reader');
+  reader.showPullHint();
   await surface.render(doc);
   if (token !== openToken) return;
   surface.setSentence(doc.sentences[controller.index]);
@@ -1473,6 +1489,7 @@ controller.on('state', (s) => {
   sound.hold('reading', on);
   // The native reader is a foreground service that keeps the phone reading with the screen off.
   if (controller.kind !== 'native') quiet(() => (on ? KeepAwake.keepAwake() : KeepAwake.allowSleep()));
+  syncScreen();
   if (!on) flushPosition();
   if (s === STATES.IDLE && view !== 'reader') keepAlive = false;
   paintMini();
@@ -1862,9 +1879,9 @@ function openQuick() {
 
 /** The Now playing sheet: speed and voice, changed while reading. */
 function openNowPlaying(over = {}) {
-  if (!currentId || !controller.doc) return;
+  if (!currentId || !controller.doc) return null;
   const native = controller.kind === 'native';
-  openNowPlayingSheet({
+  return openNowPlayingSheet({
     speed: controller.speed,
     title: currentItem?.title || '',
     onSpeed: (v) => setSpeed(v),
@@ -1873,6 +1890,9 @@ function openNowPlaying(over = {}) {
     onVoice: (id) => chooseVoice(id),
     onMoreVoices: () => openVoices(),
     isPlaying: () => controller.state === STATES.PLAYING || controller.state === STATES.PREPARING,
+    onVoiceStatus: native ? (fn) => controller.on('voice-status', fn) : null,
+    keepScreenOn: prefs.keepScreenOn,
+    onKeepScreenOn: native ? (on) => applyPrefsPatch({ keepScreenOn: on }) : null,
     sleepLabel: sleep ? (sleep.section !== undefined ? 'End of section' : 'Running') : 'Off',
     onSleep: () => openSleep(),
     ...over,
@@ -2207,10 +2227,11 @@ if (native) {
   quiet(() => ShareIn.addListener('shared', takeShared));
   quiet(() => ShareIn.addListener('action', takeShared));
   quiet(() => FileIn.addListener('file', (f) => handleFile(f)));
-  quiet(() => App.addListener('resume', () => { takeShared(); quiet(() => controller.resync?.()); }));
+  quiet(() => App.addListener('resume', () => { takeShared(); screenKeeper.reset(); syncScreen(); quiet(() => controller.resync?.()); }));
   quiet(() => App.addListener('backButton', goBack));
 }
-quiet(() => App.addListener('pause', () => flushPosition()));
+quiet(() => App.addListener('pause', () => { flushPosition(); syncScreen(); }));
+document.addEventListener('visibilitychange', syncScreen);
 window.addEventListener('pagehide', flushPosition);
 
 showView('library');

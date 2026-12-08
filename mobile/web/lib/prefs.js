@@ -22,6 +22,7 @@ export const EXTRA_DEFAULTS = Object.freeze({
   librarySort: 'recent',
   pdfView: 'text',
   skipBy: DEFAULT_SKIP,
+  keepScreenOn: true,
 });
 
 /** Android starts brighter than the extension: white page, slightly larger text. */
@@ -41,6 +42,7 @@ export function sanitizeExtras(input) {
     librarySort: p.librarySort === 'title' ? 'title' : 'recent',
     pdfView: p.pdfView === 'pages' ? 'pages' : 'text',
     skipBy: sanitizeSkip(p.skipBy),
+    keepScreenOn: bool(p.keepScreenOn, d.keepScreenOn),
   };
 }
 

@@ -82,3 +82,8 @@ export function installedVoices(voices, selectedId = '') {
   }
   return out;
 }
+
+/** The line on the voice that is being loaded: "Loading Emma…". */
+export function voiceLoadingText(label) {
+  return `Loading ${String(label ?? '').trim() || 'voice'}\u2026`;
+}

@@ -2,12 +2,15 @@
 package io.github.robertwalterj.lector;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Build;
 import android.os.IBinder;
+import android.view.Window;
+import android.view.WindowManager;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -88,12 +91,14 @@ public class ReaderPlugin extends Plugin {
     @Override
     protected void handleOnPause() {
         ReaderService.webAwake = false;
+        setKeepScreenOn(false); // the app is going to the background; the web layer sets it again when it comes back
         super.handleOnPause();
     }
 
     @Override
     protected void handleOnDestroy() {
         ReaderService.webAwake = false;
+        setKeepScreenOn(false);
         ReaderService.events = null;
         installer.shutdownNow();
         try {
@@ -309,6 +314,28 @@ public class ReaderPlugin extends Plugin {
         int ms = call.getInt("ms", 3000);
         withService(s -> s.fadeOutAndPause(ms));
         call.resolve();
+    }
+
+    /**
+     * Keeps the screen from timing out while Lector is reading with the reader showing (FLAG_KEEP_SCREEN_ON on the
+     * activity window; no permission needed). The web layer turns it off on pause, stop, finish, leaving the reader.
+     */
+    @PluginMethod
+    public void keepScreenOn(PluginCall call) {
+        setKeepScreenOn(Boolean.TRUE.equals(call.getBoolean("on", false)));
+        call.resolve();
+    }
+
+    /** Sets or clears the flag on the UI thread. Safe to call when there is no activity. */
+    private void setKeepScreenOn(boolean on) {
+        final Activity a = getActivity();
+        if (a == null) return;
+        a.runOnUiThread(() -> {
+            Window w = a.getWindow();
+            if (w == null) return;
+            if (on) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
     }
 
     @PluginMethod

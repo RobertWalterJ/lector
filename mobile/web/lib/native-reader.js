@@ -8,7 +8,7 @@
 // Voices: ids that start "neural:" are downloadable neural voices; "system:" is the phone's own voice.
 // A bare voice URI from the old engine (what prefs.voiceURI holds today) is treated as a system voice.
 // The plugin's events (see ReaderPlugin.java): sentence {index, audible}, word {index, start, end},
-// state {state: playing|paused|ended|stopped|error}, skip {direction: -1|1}, error {code, index}, voiceProgress {id, phase, done, total}.
+// voice {voiceId, loading} (a voice change: loading, then heard), state {state: playing|paused|ended|stopped|error}, skip {direction: -1|1}, error {code, index}, voiceProgress {id, phase, done, total}.
 // Word offsets are in the SPOKEN text (after pronunciation rules); they are mapped back to the written
 // text here, exactly as the old controller did. For neural voices the word timing is an estimate
 // (a sentence's time shared out by word length); for the phone voice it is real.
@@ -161,6 +161,7 @@ export class NativeReader {
     on('state', (e) => this.#onState(e));
     on('error', (e) => this.#onError(e));
     on('skip', (e) => this.#onSkip(e));
+    on('voice', (e) => this.#onVoice(e));
     on('voiceProgress', (e) => this.#emit('voice-progress', { ...e, fraction: progressFraction(e) }));
   }
 
@@ -425,6 +426,12 @@ export class NativeReader {
       this.#moveTo(index);
     }
     if (audible !== false) this.#audioReached();
+  }
+
+  /** The service is loading a new voice (loading: true), or its first sound has just played (loading: false). */
+  #onVoice({ voiceId, loading } = {}) {
+    if (this.#sampling) return;
+    this.#emit('voice-status', { voiceId: String(voiceId ?? ''), loading: Boolean(loading) });
   }
 
   #onWord({ index, start, end } = {}) {

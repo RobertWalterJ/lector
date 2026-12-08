@@ -7,20 +7,29 @@ import { icon } from './icons.js';
 import { haptic } from './controls.js';
 import { openSheet } from './sheet.js';
 import { section } from './quick-sheet.js';
-import { SPEED_CHIPS, atLimit, clampSpeed, installedVoices, matchingChip, speedLabel, speedNumber, speedWords, stepSpeed } from '../lib/now-playing.js';
+import { SPEED_CHIPS, atLimit, clampSpeed, installedVoices, matchingChip, speedLabel, speedNumber, speedWords, stepSpeed, voiceLoadingText } from '../lib/now-playing.js';
 
 const APPLY_EVERY_MS = 120;
+/** A voice that has not been heard after this long stops showing as loading. */
+const LOADING_GIVE_UP_MS = 20000;
 
 /**
  * @param {{speed: number, title?: string, onSpeed: (v: number) => void,
  *   voices?: (() => Promise<object[]>) | null, getVoiceId?: () => string, onVoice?: (id: string) => void,
- *   onMoreVoices?: () => void, sleepLabel?: string, onSleep?: () => void, isPlaying?: () => boolean}} o
+ *   onMoreVoices?: () => void, sleepLabel?: string, onSleep?: () => void, isPlaying?: () => boolean,
+ *   onVoiceStatus?: (fn: (e: {voiceId: string, loading: boolean}) => void) => () => void,
+ *   keepScreenOn?: boolean, onKeepScreenOn?: (on: boolean) => void, manual?: boolean}} o
  *   `voices` is null when the reader cannot list voices (a browser preview); the Voice part is then left out.
+ *   `onVoiceStatus` subscribes to "the voice has started to be heard" so the spinner can end; it returns an unsubscribe.
+ *   `manual` mounts the sheet closed so a finger can pull it up (see sheet.js); the caller gets the sheet's api back.
  */
 export function openNowPlayingSheet(o) {
+  const cleanups = [];
   return openSheet({
     title: 'Now playing',
     small: true,
+    interactive: true,
+    manual: Boolean(o.manual),
     build(body, api) {
       if (o.title) api.setSub(o.title);
       let speed = clampSpeed(o.speed);
@@ -92,25 +101,70 @@ export function openNowPlayingSheet(o) {
         box.append(h('p', { class: 'muted pad', text: 'Looking for voices…' }));
         body.append(voiceBlock);
         let loaded = [];
+        let shownId = o.getVoiceId?.() ?? ''; // the check; it moves when the new voice is heard
+        let loadingId = '';
+        let loadingTimer = 0;
+        const labelOf = (id) => installedVoices(loaded, id).find((x) => x.id === id)?.label ?? 'voice';
         const paintVoices = () => {
-          const list = installedVoices(loaded, o.getVoiceId?.() ?? '');
-          box.replaceChildren(...list.map((v) => h('button', {
-            class: 'voice-row', attrs: { type: 'button', role: 'radio', 'aria-checked': String(v.selected), 'data-voice': v.id },
-            on: { click: () => pick(v) },
-          },
-          h('span', { class: 'voice-name' }, h('span', { class: 'voice-label', text: v.label }), h('span', { class: 'voice-detail', text: v.type })),
-          v.selected ? h('span', { class: 'voice-check', attrs: { 'aria-hidden': 'true' } }, icon('check', 22)) : null)));
+          const list = installedVoices(loaded, shownId);
+          box.replaceChildren(...list.map((v) => {
+            const busy = v.id === loadingId;
+            return h('button', {
+              class: `voice-row${busy ? ' is-loading' : ''}`, attrs: { type: 'button', role: 'radio', 'aria-checked': String(v.selected), 'aria-busy': String(busy), 'data-voice': v.id },
+              on: { click: () => pick(v) },
+            },
+            h('span', { class: 'voice-name' }, h('span', { class: 'voice-label', text: busy ? voiceLoadingText(v.label) : v.label }), h('span', { class: 'voice-detail', text: v.type })),
+            busy ? h('span', { class: 'np-spinner', attrs: { 'aria-hidden': 'true' } }) : null,
+            v.selected && !busy ? h('span', { class: 'voice-check', attrs: { 'aria-hidden': 'true' } }, icon('check', 22)) : null);
+          }));
+        };
+        const heard = () => {
+          clearTimeout(loadingTimer);
+          if (!loadingId) return;
+          shownId = loadingId;
+          loadingId = '';
+          note.textContent = '';
+          paintVoices();
         };
         const pick = (v) => {
-          if (v.selected) return;
+          if (v.selected || v.id === loadingId) return;
           haptic(6);
           o.onVoice?.(v.id);
-          note.textContent = o.isPlaying?.() ? `${v.label} will start at the next sentence.` : `${v.label} will read when you press play.`;
+          clearTimeout(loadingTimer);
+          if (o.isPlaying?.() && o.onVoiceStatus) {
+            loadingId = v.id;
+            note.textContent = '';
+            live.textContent = voiceLoadingText(labelOf(v.id)); // the row itself shows it; this is for screen readers
+            loadingTimer = setTimeout(heard, LOADING_GIVE_UP_MS);
+          } else {
+            loadingId = '';
+            shownId = v.id;
+            note.textContent = o.isPlaying?.() ? '' : `${v.label} will read when you press play.`;
+          }
           paintVoices();
-          box.querySelector('[aria-checked="true"]')?.focus({ preventScroll: true });
+          box.querySelector(`[data-voice="${CSS.escape(v.id)}"]`)?.focus({ preventScroll: true });
         };
+        const off = o.onVoiceStatus?.((e) => { if (e && e.loading === false && (!e.voiceId || e.voiceId === loadingId)) heard(); });
+        cleanups.push(() => { clearTimeout(loadingTimer); off?.(); });
         Promise.resolve(o.voices()).then((list) => { loaded = Array.isArray(list) ? list : []; paintVoices(); })
           .catch(() => { loaded = []; paintVoices(); });
+      }
+
+      // ---- keep the screen on (a quiet switch row)
+      if (o.onKeepScreenOn) {
+        let on = Boolean(o.keepScreenOn);
+        const sw = h('span', { class: 'switch', attrs: { 'aria-hidden': 'true' } }, h('span', { class: 'switch-knob' }));
+        const row = h('button', { class: 'np-row np-row-switch', attrs: { type: 'button', role: 'switch', 'aria-checked': String(on) } },
+          h('span', { class: 'np-row-ic', attrs: { 'aria-hidden': 'true' } }, icon('eye', 22)),
+          h('span', { class: 'np-row-text' }, h('span', { class: 'voice-label', text: 'Keep the screen on' }), h('span', { class: 'voice-detail', text: 'Uses more battery.' })),
+          sw);
+        row.addEventListener('click', () => {
+          on = !on;
+          row.setAttribute('aria-checked', String(on));
+          haptic(4);
+          o.onKeepScreenOn(on);
+        });
+        body.append(row);
       }
 
       // ---- sleep timer (a quiet row: it opens the same list as the menu)
@@ -121,6 +175,6 @@ export function openNowPlayingSheet(o) {
           h('span', { class: 'np-row-go', attrs: { 'aria-hidden': 'true' } }, icon('chevron', 20))));
       }
     },
-    onClose: () => {},
+    onClose: () => { for (const f of cleanups.splice(0)) f(); },
   });
 }

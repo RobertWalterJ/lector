@@ -48,6 +48,7 @@ const PATHS = {
   aside: [['circle', { cx: 12, cy: 12, r: 10 }], ['path', { d: 'M12 16v-4' }], ['path', { d: 'M12 8h.01' }]],
   graduation: [['path', { d: 'M22 10 12 5 2 10l10 5z' }], ['path', { d: 'M6 12v5c3 2 9 2 12 0v-5' }]],
   chevron: [['path', { d: 'm9 18 6-6-6-6' }]],
+  chevronUp: [['path', { d: 'm18 15-6-6-6 6' }]],
   sort: [['path', { d: 'm3 8 4-4 4 4' }], ['path', { d: 'M7 4v16' }], ['path', { d: 'm21 16-4 4-4-4' }], ['path', { d: 'M17 20V4' }]],
   upload: [['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }], ['path', { d: 'm17 8-5-5-5 5' }], ['path', { d: 'M12 3v12' }]],
   external: [['path', { d: 'M15 3h6v6' }], ['path', { d: 'M10 14 21 3' }], ['path', { d: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' }]],
