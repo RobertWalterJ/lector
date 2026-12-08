@@ -228,7 +228,7 @@ const reader = createReader({
   onSkip: (dir) => skipBy(dir),
   onReturn: () => (reader.mode === 'pages' ? reader.pages.returnToCurrent() : reader.mode === 'book' ? reader.book.returnToCurrent() : surface.returnToCurrent()),
   onRetry: () => retryFn?.(),
-  onSeek: (i) => goTo(i),
+  onSeek: (i) => seekFromBar(i),
   previewFor: (i) => whereIs(i),
   loadBook: () => loadBookLib(),
   onBookTap: (i) => {
@@ -1547,6 +1547,16 @@ function announceSkip(direction) {
 controller.on('skip', ({ direction }) => skipBy(direction));
 
 /** Moves to a sentence and brings it into view, whether or not it is playing. */
+/** A move made on the progress bar. A big jump can be undone, so a slip of the finger never loses the place. */
+function seekFromBar(i) {
+  const from = controller.index ?? 0;
+  goTo(i);
+  const n = controller.doc?.sentences.length ?? 0;
+  if (Math.abs(i - from) >= Math.max(5, Math.round(n * 0.01))) {
+    toast(`Moved to ${whereIs(i) || `sentence ${i + 1}`}.`, { label: 'Undo', onAction: () => goTo(from), ms: 8000 });
+  }
+}
+
 function goTo(i) {
   const doc = controller.doc;
   if (!doc) return;

@@ -62,16 +62,38 @@ export function createScrubber(cb) {
     paint(i);
     preview.textContent = label(i);
   }
-  el.addEventListener('pointerdown', (e) => {
-    if (!total) return;
+  // A touch only moves the place when it is meant to: grabbing the thumb, or a clear sideways drag along
+  // the bar. A tap on the bar, or a touch that moves up or down (reaching for the panel above), does nothing.
+  const GRAB = 28; // px either side of the thumb that count as grabbing it
+  const SLOP = 10; // px of movement before a touch away from the thumb is read as a drag
+  let armed = null; // a touch that has not yet become a drag: {x, y, id}
+  const thumbX = () => {
+    const r = el.getBoundingClientRect();
+    return r.left + (total > 1 ? index / (total - 1) : 0) * r.width;
+  };
+  const begin = (e) => {
+    armed = null;
     el.setPointerCapture?.(e.pointerId);
     dragging = true;
     el.classList.add('dragging');
     preview.hidden = false;
     dragIndex = -1;
     move(fromPointer(e));
+  };
+  el.addEventListener('pointerdown', (e) => {
+    if (!total) return;
+    if (Math.abs(e.clientX - thumbX()) <= GRAB) begin(e);
+    else armed = { x: e.clientX, y: e.clientY, id: e.pointerId };
   });
-  el.addEventListener('pointermove', (e) => { if (dragging) move(fromPointer(e)); });
+  el.addEventListener('pointermove', (e) => {
+    if (dragging) return move(fromPointer(e));
+    if (!armed || e.pointerId !== armed.id) return;
+    const dx = Math.abs(e.clientX - armed.x);
+    const dy = Math.abs(e.clientY - armed.y);
+    if (dy > SLOP && dy >= dx) armed = null; // up or down: not a scrub
+    else if (dx > SLOP) begin(e);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(ev, (e) => { if (armed && e.pointerId === armed.id) armed = null; });
   const end = (commit) => (e) => {
     if (!dragging) return;
     dragging = false;

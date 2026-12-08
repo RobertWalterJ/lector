@@ -882,7 +882,7 @@ input, select, textarea { min-width: 0; max-width: 100%; }
 
 /* ---- v0.8.1: pull the Now playing sheet up, keep the screen on --------------------------------- */
 .transport { padding-top: 0; }
-.pull-handle { position: relative; display: block; width: 200px; max-width: 60%; height: 30px; margin: 0 auto; padding: 0; border: 0; background: none; touch-action: none; }
+.pull-handle { position: relative; display: block; width: 200px; max-width: 60%; height: 30px; margin: 0 auto 8px; padding: 0; border: 0; background: none; touch-action: none; }
 /* The touch target is 44 px tall: the button plus 14 px reaching up over the edge of the bar. */
 .pull-handle::before { content: ''; position: absolute; left: 0; right: 0; top: -14px; height: 14px; }
 .pull-handle:disabled { opacity: .5; }
