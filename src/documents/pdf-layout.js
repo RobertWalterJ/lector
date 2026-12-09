@@ -16,7 +16,8 @@ import { countBad, stripBad, despace } from './pdf-text.js';
 import { taggedSeq } from './pdf-tagged.js';
 import { buildLines, extractToc, repairDropCaps, joinSplitLines, groupBlocks, readingOrder, bodySize, countColumns, looksLikeColumns } from './pdf-order.js';
 
-export const LAYOUT_VERSION = 8;
+import { LAYOUT_VERSION } from './layout-version.js';
+export { LAYOUT_VERSION };
 
 const HEAD_BAND = 0.09;          // top and bottom 9% of a page: where running headers live
 const REFS_RE = /^(\d+\.?\s*)?(references|bibliography|works cited|literature cited|sources|endnotes|notes|reference list)\s*:?$/i;

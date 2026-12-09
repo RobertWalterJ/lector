@@ -34,6 +34,7 @@ import { recentShortcuts, trimLabel } from './lib/shortcuts.js';
 import { effectivePrefs, loadPrefs, updatePrefs } from './lib/prefs.js';
 import { createDocCache } from './lib/doc-cache.js';
 import { createFileStore } from './lib/file-store.js';
+import { LAYOUT_VERSION } from '../../src/documents/layout-version.js';
 import { buildPageMap, sectionJump, sectionStarts } from './lib/page-map.js';
 import { createNotes } from './lib/notes.js';
 import { exportBackup, importBackup } from './lib/backup.js';
@@ -579,11 +580,49 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
   if (autoplay) controller.play({ fromGesture: false });
 }
 
+/**
+ * A saved PDF read by an older version of the reading engine is read again from its kept bytes, so
+ * a better reading reaches documents already in the Library. The place is kept by finding the same
+ * sentence in the new reading. Returns the updated item, or null to carry on with the saved one.
+ */
+async function rereadStalePdf(id, item, { fromStart = false } = {}) {
+  const meta = item.pdf;
+  if (item.kind !== 'document' || !meta?.key || meta.layout === LAYOUT_VERSION) return null;
+  const bytes = await fileStore.get(meta.key).catch(() => null);
+  if (!bytes) return null;
+  let d;
+  try {
+    controller.stop();
+    surface.clear();
+    reader.setHeader(item.source || 'PDF', item.title);
+    reader.setStatus({ kind: 'loading', title: 'Reading this PDF again with the improved reader…' });
+    reader.setNotice('');
+    showView('reader');
+    d = await openFileBytes(bytes, { name: `${item.title || 'document'}.pdf`, mime: 'application/pdf' });
+  } catch {
+    return null;
+  }
+  if (d?.kind !== 'pdf' || !d.blocks?.length) return null;
+  d.layoutVersion = LAYOUT_VERSION;
+  docCache.put(meta.key, d).catch(() => {});
+  const was = buildDocument(item.blocks, { title: item.title, source: item.source }).sentences[item.position ?? 0]?.text;
+  const next = buildDocument(d.blocks, { title: item.title, source: item.source });
+  const found = was ? next.sentences.findIndex((x) => x.text === was) : -1;
+  const position = fromStart ? 0 : found >= 0 ? found : Math.min(next.sentences.length - 1, Math.round(((item.position ?? 0) / Math.max(1, item.sentences ?? next.sentences.length)) * next.sentences.length));
+  const hasNotes = (d.setAside && Object.values(d.setAside).some((x) => x > 0)) || d.scanPages?.length || d.ocrPages?.length || d.truncated;
+  const notes = hasNotes ? { setAside: d.setAside, scanPages: d.scanPages, truncated: d.truncated, ...(d.ocrPages?.length ? { ocrPages: d.ocrPages } : {}) } : null;
+  const pdf = { ...meta, pageSizes: d.pageSizes ?? meta.pageSizes ?? null, outline: d.outline ?? meta.outline ?? null, layout: LAYOUT_VERSION };
+  const patch = { blocks: d.blocks, notes, sentences: next.sentences.length, position: Math.max(0, position), pdf };
+  await history.patch(id, patch).catch(() => {});
+  return { ...item, ...patch };
+}
+
 async function openRecent(id, { fromStart = false } = {}) {
   // The item that is already open (reading behind the Library) just comes back.
   if (id === currentId && controller.doc && !fromStart) return showReader();
-  const item = await history.get(id).catch(() => null);
+  let item = await history.get(id).catch(() => null);
   if (!item || !item.blocks) return refreshLibrary();
+  item = (await rereadStalePdf(id, item, { fromStart })) ?? item;
   startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: fromStart ? 0 : (item.position ?? 0), cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined, pdf: item.pdf ?? null, view: item.view, author: item.author ?? '', book: item.book ?? null });
   history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin, pdf: item.pdf, author: item.author, book: item.book }).then(() => syncShortcuts()).catch(() => {});
 }
@@ -692,6 +731,8 @@ async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', t
       d = await docCache.get(key);
       // A PDF read before Pages view existed has no page shapes: read it again so it can show them.
       if (d?.kind === 'pdf' && !d.pageSizes) d = null;
+      // A PDF read by an older reading engine is read again, so improvements reach files already opened.
+      if (d?.kind === 'pdf' && d.layoutVersion !== LAYOUT_VERSION) d = null;
     } catch {
       /* the cache is a convenience; reading goes on without it */
     }
@@ -707,6 +748,7 @@ async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', t
           reader.setLoadingTitle(`Reading page ${page} of ${total}…`);
         },
       });
+      if (d?.kind === 'pdf') d.layoutVersion = LAYOUT_VERSION;
       if (key) docCache.put(key, d).catch(() => {});
     }
     if (token !== openToken) return;
@@ -728,7 +770,7 @@ async function presentParsed(d, { bytes, key, cover = '', origin = '', token }) 
   const hasNotes = (d.setAside && Object.values(d.setAside).some((x) => x > 0)) || d.scanPages?.length || d.ocrPages?.length || d.truncated;
   let pdf = null;
   if (d.kind === 'pdf' && key) {
-    pdf = { key, pageSizes: d.pageSizes ?? null, outline: d.outline ?? null };
+    pdf = { key, pageSizes: d.pageSizes ?? null, outline: d.outline ?? null, layout: LAYOUT_VERSION };
     try {
       if (!(await fileStore.has(key))) await fileStore.put(key, bytes);
     } catch {
@@ -1992,7 +2034,7 @@ async function saveForLater(input) {
         entry = { kind: 'document', title: d.title, source: label, blocks: d.blocks };
         try {
           const key = await docCache.keyFor(a.bytes);
-          if (d.kind === 'pdf' && (await fileStore.put(key, a.bytes))) entry.pdf = { key, pageSizes: d.pageSizes ?? null, outline: d.outline ?? null };
+          if (d.kind === 'pdf' && (await fileStore.put(key, a.bytes))) entry.pdf = { key, pageSizes: d.pageSizes ?? null, outline: d.outline ?? null, layout: LAYOUT_VERSION };
         } catch { /* saved without its pages */ }
       } else {
         const site = hostOf(r.url);
@@ -2287,6 +2329,7 @@ if (!native) {
     shared: openShared,
     openFile: (bytes, name, mime = '') => openDocumentBytes({ bytes, name, mime }),
     /** For screenshots: a parsed PDF (blocks with rects, pageSizes, outline) plus its original bytes. */
+    openRecent,
     openParsed: async (d, bytes) => presentParsed(d, { bytes, key: await docCache.keyFor(bytes), token: ++openToken }),
     setReadMode,
     fileStore,
