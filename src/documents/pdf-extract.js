@@ -39,12 +39,36 @@ async function imagesOn(ops, OPS, W, H) {
   return out;
 }
 
+// The tagged structure tree of a page, flattened to the content ids in the author's reading order.
+// Each leaf names its block (the nearest paragraph, heading, caption... above it) and that
+// block's role, so layout can read text in the tagged order. Null when the page has no tree.
+const BLOCK_ROLES = /^(P|H|H[1-6]|Title|Caption|LI|LBody|Lbl|Note|FENote|Quote|BlockQuote|Code|TD|TH|TOCI|Figure|Table|Formula)$/;
+async function structOrder(page) {
+  let tree = null;
+  try { tree = await page.getStructTree?.(); } catch { tree = null; }
+  if (!tree) return null;
+  const leaves = [];
+  let counter = 0;
+  const walk = (node, stack) => {
+    if (node.type === 'content') {
+      if (node.id == null) return;
+      const block = [...stack].reverse().find((n) => BLOCK_ROLES.test(n.role)) || stack[stack.length - 1];
+      leaves.push({ id: node.id, key: block ? block.n : 0, role: block?.role || '', fig: stack.some((n) => n.role === 'Figure'), table: stack.some((n) => n.role === 'Table'), toc: stack.some((n) => /^TOCI?$/.test(n.role)) });
+      return;
+    }
+    const me = { n: ++counter, role: node.role || '' };
+    for (const c of node.children || []) walk(c, [...stack, me]);
+  };
+  walk(tree, []);
+  return leaves.length ? { leaves } : null;
+}
+
 export async function extractPages(doc, { onPage, OPS } = {}) {
   const pages = [];
   for (let p = 1; p <= doc.numPages; p++) {
     const page = await doc.getPage(p);
     const vp = page.getViewport({ scale: 1 });
-    const tc = await page.getTextContent();
+    const tc = await page.getTextContent({ includeMarkedContent: true });
     // Loading the operator list also loads the page's fonts, so their real names (".-Bold") are known.
     const ops = await page.getOperatorList().catch(() => null);
     // PDF.js numbers fonts per page ("g_d0_f4"), so the real name (subset tag removed) is what
@@ -59,17 +83,27 @@ export async function extractPages(doc, { onPage, OPS } = {}) {
       return info.get(fontName);
     };
     const items = [];
+    // Marked content: each run of text sits inside tagged content whose id the structure tree
+    // refers to. Text inside an /Artifact (running heads, page numbers) is flagged.
+    const mcStack = [];
     for (const i of tc.items) {
+      if (i.type === 'beginMarkedContentProps' || i.type === 'beginMarkedContent') { mcStack.push({ id: i.id ?? null, tag: i.tag }); continue; }
+      if (i.type === 'endMarkedContent') { mcStack.pop(); continue; }
       if (!i.str || !i.str.trim()) continue;
       const t = i.transform;
       // Skip rotated text (vertical margin notes, watermarks). Reading it in
       // line with the body would splice it into sentences.
       if (Math.abs(t[1]) > 0.01 || Math.abs(t[2]) > 0.01) continue;
       const size = Math.abs(t[3]) || Math.abs(t[0]) || i.height || 10;
-      items.push({ s: i.str, x: t[4], y: t[5], w: i.width, size, font: fontInfo(i.fontName).name, bold: fontInfo(i.fontName).bold });
+      const mc = [...mcStack].reverse().find((m) => m.id != null)?.id;
+      const it = { s: i.str, x: t[4], y: t[5], w: i.width, size, font: fontInfo(i.fontName).name, bold: fontInfo(i.fontName).bold };
+      if (mc != null) it.mc = mc;
+      if (mcStack.some((m) => m.tag === 'Artifact')) it.art = true;
+      items.push(it);
     }
+    const tags = await structOrder(page);
     const images = OPS && ops ? await imagesOn(ops, OPS, vp.width, vp.height).catch(() => []) : [];
-    pages.push({ n: p, W: vp.width, H: vp.height, items, images });
+    pages.push({ n: p, W: vp.width, H: vp.height, items, images, ...(tags ? { tags } : {}) });
     page.cleanup?.();
     onPage?.(p, doc.numPages);
   }

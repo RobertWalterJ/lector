@@ -12,31 +12,20 @@
 // Input: pages from extract.js. Output: { blocks, sections, stats }.
 // Pure functions, no DOM, no PDF.js: runs in the worker and in Node tests.
 
-import { countBad, stripBad, despace, isSpacedRun } from './pdf-text.js';
+import { countBad, stripBad, despace } from './pdf-text.js';
+import { taggedSeq } from './pdf-tagged.js';
+import { buildLines, extractToc, repairDropCaps, joinSplitLines, groupBlocks, readingOrder, bodySize, countColumns, looksLikeColumns } from './pdf-order.js';
 
-export const LAYOUT_VERSION = 7;
+export const LAYOUT_VERSION = 8;
 
 const HEAD_BAND = 0.09;          // top and bottom 9% of a page: where running headers live
 const REFS_RE = /^(\d+\.?\s*)?(references|bibliography|works cited|literature cited|sources|endnotes|notes|reference list)\s*:?$/i;
 const ABSTRACT_RE = /^(abstract|summary|executive summary)\s*:?$/i;
+// A jump line at the foot of a column: "CONTINUED PAGE 7", "Continued on page 7".
+const JUMP_RE = /^\(?(continued|cont\.?)\s+(on|from)?\s*(page|p\.)\s*\d+\)?\.?$/i;
 const CAPTION_RE = /^(figure|fig\.|table|map|chart|exhibit|photo|image|plate|diagram|graph)\s*[\dIVX]+[a-z]?\b/i;
 
-// ---------- per page: gutter, lines ----------
-
-// Join items that touch on the same baseline. A ligature ("ff", "Th") breaks
-// a line into pieces with no gap between them; a real column gutter is at
-// least half a character wide.
-function runs(items) {
-  const sorted = items.slice().sort((a, b) => b.y - a.y || a.x - b.x);
-  const out = [];
-  for (const i of sorted) {
-    const r = out[out.length - 1];
-    if (r && Math.abs(r.y - i.y) < Math.max(1.5, i.size * 0.3) && i.x >= r.x + r.w - 1 && i.x - (r.x + r.w) < i.size * 0.5) {
-      r.w = i.x + i.w - r.x; r.s += i.s;
-    } else out.push({ ...i });
-  }
-  return out;
-}
+// ---------- per page: markers ----------
 
 // Footnote and citation markers that PDF.js returns as separate small items raised above the
 // baseline of the word before them: "growth.12 The" must read "growth. The". Author-year
@@ -53,158 +42,6 @@ function stripMarkers(items) {
     if (before) drop.add(m);
   }
   return drop.size ? items.filter((i) => !drop.has(i)) : items;
-}
-
-function findGutter(page) {
-  const { W, H } = page;
-  const body = runs(page.items.filter((i) => i.y > H * HEAD_BAND && i.y < H * (1 - HEAD_BAND)));
-  if (body.length < 30) return null;
-  return scanGutter(body, body.length, W * 0.3, W * 0.7, W, 0);
-}
-
-// The best clear vertical line between xMin and xMax, or null. `corridor` is 0 for the first
-// gutter (the original rule, tuned in Phase 1) and half a corridor width for a second one.
-function scanGutter(body, n, xMin, xMax, W, corridor) {
-  // A full-width abstract or title above the columns crosses the gutter, so
-  // only crossings INSIDE the vertical band the columns occupy count against
-  // it (Phase 1: page 1 of the Stark paper).
-  let best = null;
-  for (let x = xMin; x <= xMax; x += W / 300) {
-    const crossing = [];
-    let L = 0, R = 0, loL = Infinity, hiL = -Infinity, loR = Infinity, hiR = -Infinity;
-    for (const i of body) {
-      const across = corridor ? i.x < x + corridor && i.x + i.w > x - corridor : i.x < x - 1 && i.x + i.w > x + 1;
-      if (across) crossing.push(i);
-      // Ligature fragments ("ff", "Th") split full-width lines into tiny
-      // items; they must not stretch a column's extent (Stark, page 1).
-      else if (i.s.trim().length < 4) continue;
-      else if (i.x + i.w <= x) { L++; loL = Math.min(loL, i.y); hiL = Math.max(hiL, i.y); }
-      else { R++; loR = Math.min(loR, i.y); hiR = Math.max(hiR, i.y); }
-    }
-    if (L < n * 0.15 || R < n * 0.15) continue;
-    // A crossing only counts when both columns carry on above AND below it.
-    const top = Math.min(hiL, hiR), bottom = Math.max(loL, loR);
-    const inside = crossing.filter((i) => i.y < top && i.y > bottom).length;
-    const score = inside / n;
-    if (score < 0.04 && (!best || score < best.score)) best = { x, score };
-  }
-  return best ? best.x : null;
-}
-
-// Up to two gutters (three-column newsletters and magazine pages): the best one first, then the
-// same item-based search on each side of it. Returns an ascending list, or null for one column.
-function findGutters(page) {
-  const first = findGutter(page);
-  if (first == null) return null;
-  const { W, H } = page;
-  const body = runs(page.items.filter((i) => i.y > H * HEAD_BAND && i.y < H * (1 - HEAD_BAND)));
-  const found = [first];
-  const regions = [[0, first], [first, W]];
-  let best = null;
-  for (const [lo, hi] of regions) {
-    const inside = body.filter((i) => i.x >= lo - 1 && i.x + i.w <= hi + 1);
-    if (inside.length < 30 || hi - lo < W * 0.4) continue;
-    const g = scanGutter(inside, inside.length, lo + (hi - lo) * 0.25, hi - (hi - lo) * 0.25, W, W * 0.012);
-    if (g != null && (!best || inside.length > best.n)) best = { g, n: inside.length };
-  }
-  if (best) found.push(best.g);
-  return found.sort((x, y) => x - y);
-}
-
-function buildLines(page, gutters) {
-  // 0 = crosses a gutter; otherwise the column number, 1 from the left.
-  const side = (i) => {
-    if (!gutters) return 0;
-    for (let k = 0; k < gutters.length; k++) {
-      if (i.x + i.w <= gutters[k] + 1) return k + 1;
-      if (i.x < gutters[k] - 1) return 0;
-    }
-    return gutters.length + 1;
-  };
-  const items = page.items.slice().sort((a, b) => b.y - a.y || a.x - b.x);
-  const lines = [];
-  for (const it of items) {
-    const sd = side(it);
-    let ln = null;
-    for (let k = lines.length - 1; k >= 0 && k >= lines.length - 12; k--) {
-      const l = lines[k];
-      if ((sd === 0 || l.side === sd || l.side === 0) && Math.abs(l.y - it.y) < Math.max(2, it.size * 0.4) &&
-          (it.x >= l.x1 - 2 ? it.x - l.x1 < it.size * 3 : true)) { ln = l; break; }
-    }
-    if (!ln) { ln = { side: sd, y: it.y, x0: it.x, x1: it.x + it.w, parts: [], size: it.size, page: page.n }; lines.push(ln); }
-    ln.parts.push(it);
-    ln.x0 = Math.min(ln.x0, it.x); ln.x1 = Math.max(ln.x1, it.x + it.w);
-    ln.size = Math.max(ln.size, it.size);
-  }
-  for (const l of lines) {
-    l.parts.sort((a, b) => a.x - b.x);
-    // Letter-spaced running heads ("I M F G", "P a p e r s", "o n"): a short run of single letters
-    // beside letter-spaced text is part of it, so "o n" becomes "on".
-    for (let again = true; again;) {
-      again = false;
-      l.parts.forEach((p, k) => {
-        if (!p.ls && isSpacedRun(p.s) && (l.parts[k - 1]?.ls || l.parts[k + 1]?.ls)) { p.s = p.s.replace(/ /g, ''); p.ls = true; again = true; }
-      });
-    }
-    let t = '', prevEnd = null, prevPart = null;
-    l.segments = 1;
-    for (const p of l.parts) {
-      const gap = prevEnd == null ? 0 : p.x - prevEnd;
-      if (prevEnd != null && gap > p.size * 1.5) l.segments++;
-      // Separate letter-spaced items are separate words, whatever the gap.
-      if (prevEnd != null && (gap > p.size * 0.15 || p.ls || prevPart?.ls) && !t.endsWith(' ') && !p.s.startsWith(' ') && p.s) t += ' ';
-      t += p.s; prevEnd = p.x + p.w; prevPart = p;
-    }
-    // Glyphs with no Unicode mapping were stripped from the items. A line that lost a quarter or
-    // more of its characters is unreliable; it is dropped later and counted.
-    l.bad = l.parts.reduce((n, p) => n + (p.bad || 0), 0);
-    const rawLen = l.parts.reduce((n, p) => n + (p.raw ?? p.s.length), 0);
-    l.unreadable = l.bad > 0 && l.bad / Math.max(1, rawLen) > 0.25;
-    const shown = l.parts.reduce((n, p) => n + p.s.length, 0);
-    l.bold = shown > 0 && l.parts.reduce((n, p) => n + (p.bold ? p.s.length : 0), 0) / shown >= 0.8;
-    l.text = t.replace(/\s+/g, ' ').trim();
-    // Size of the dominant text on the line, not the biggest glyph (a drop cap
-    // or a superscript should not turn a body line into a heading).
-    const bySize = new Map();
-    for (const p of l.parts) bySize.set(Math.round(p.size * 2) / 2, (bySize.get(Math.round(p.size * 2) / 2) || 0) + p.s.length);
-    l.size = [...bySize].sort((a, b) => b[1] - a[1])[0][0];
-    const byFont = new Map();
-    for (const p of l.parts) byFont.set(p.font, (byFont.get(p.font) || 0) + p.s.length);
-    l.font = [...byFont].sort((a, b) => b[1] - a[1])[0][0];
-    // One font all the way along (bar a stray character or two): an italic case name inside a
-    // sentence makes a line of body text, not a heading.
-    l.pure = l.parts.filter((p) => p.font !== l.font && p.s.trim().length > 2).length === 0;
-    l.h = l.size;
-  }
-  return lines.filter((l) => l.text || l.unreadable);
-}
-
-// Reading order: full-width lines split the page into bands; within a band,
-// the left column is read before the right.
-function order(lines, gutters) {
-  const sorted = lines.slice().sort((a, b) => b.y - a.y || a.x0 - b.x0);
-  if (!gutters) return sorted;
-  const col = (l) => gutters.filter((g) => l.x0 >= g - 1).length;
-  const out = []; let band = [];
-  const flush = () => {
-    for (let c = 0; c <= gutters.length; c++) out.push(...band.filter((l) => col(l) === c));
-    band = [];
-  };
-  for (const l of sorted) {
-    if (gutters.some((g) => l.x0 < g - 1 && l.x1 > g + 1)) { flush(); out.push(l); } else band.push(l);
-  }
-  flush();
-  return out;
-}
-
-// Three narrow prose columns put three short cells on every row, which is what a table looks
-// like. A page with two clear gutters and body lines that run to a few words each is columns.
-function looksLikeColumns(page) {
-  const gutters = findGutters(page);
-  if (!gutters || gutters.length < 2) return false;
-  const { H } = page;
-  const lens = runs(page.items.filter((i) => i.y > H * HEAD_BAND && i.y < H * (1 - HEAD_BAND))).map((r) => r.s.trim().length).sort((a, b) => a - b);
-  return lens.length >= 60 && lens[Math.floor(lens.length / 2)] >= 22;
 }
 
 // ---------- tables ----------
@@ -309,22 +146,61 @@ export function layout(rawPages) {
     if (scan) { stats.scanPages.push(pg.n); return { pg, scan, lines: [], tables: [], figures: [] }; }
     stats.textPages++;
     if (pg.items.some((i) => i.font === 'ocr')) stats.ocrPages.push(pg.n);
-    const tables = looksLikeColumns(pg) ? [] : tableRegions(pg);
-    // Take table rows out before looking for a gutter: a grid of cells can
-    // look like two columns.
-    const inTable = (i) => tables.some((t) => i.y <= t.top && i.y >= t.bottom);
     // Figures: images on the page, unless it is a scan read by OCR (the whole
     // page is one image then). Text lying on an image (map labels, chart
-    // text) belongs to the figure, not the prose.
+    // text) belongs to the figure, not the prose. An image that carries real sentences is a
+    // backdrop, and its text stays prose.
     const ocrPage = pg.items.some((i) => i.font === 'ocr');
-    const figures = ocrPage ? [] : (pg.images || []).filter((f) => f.w * f.h < pg.W * pg.H * 0.85).map((f) => ({ ...f, labels: [] }));
-    const onFigure = (i) => figures.find((f) => i.x >= f.x - 2 && i.x + i.w <= f.x + f.w + 2 && i.y >= f.y - 2 && i.y <= f.y + f.h + 2);
+    const rawFigs = ocrPage ? [] : (pg.images || []).filter((f) => f.w * f.h < pg.W * pg.H * 0.85).map((f) => ({ ...f, labels: [] }));
+    const centreIn = (f, i) => { const cx = i.x + i.w / 2, cy = i.y + i.size * 0.3; return cx >= f.x - 2 && cx <= f.x + f.w + 2 && cy >= f.y - 2 && cy <= f.y + f.h + 2; };
+    const figures = rawFigs.filter((f) => pg.items.filter((i) => centreIn(f, i) && i.s.trim().length >= 30).length < 6);
+    const onFigure = (i) => figures.find((f) => centreIn(f, i));
     for (const i of pg.items) { const f = onFigure(i); if (f) f.labels.push(i.s); }
-    const prose = { ...pg, items: stripMarkers(pg.items.filter((i) => !inTable(i) && !onFigure(i))) };
-    const gutters = findGutters(prose);
-    if (gutters) { stats.twoColumnPages++; if (gutters.length > 1) stats.threeColumnPages = (stats.threeColumnPages || 0) + 1; }
-    const lines = order(buildLines(prose, gutters), gutters);
-    return { pg, scan, lines, tables, figures, gutters };
+    const loose = pg.items.filter((i) => !onFigure(i));
+    // Narrow prose columns look like a table row by row: check for columns before looking for tables.
+    const columns = looksLikeColumns(buildLines({ ...pg, items: loose }, figures), pg.H, HEAD_BAND);
+    const tables = columns ? [] : tableRegions({ ...pg, items: loose });
+    const inTable = (i) => tables.some((t) => i.y <= t.top && i.y >= t.bottom);
+    const prose = { ...pg, items: stripMarkers(loose.filter((i) => !inTable(i))) };
+    const tableNodes = tables.map((t) => ({ kind: 'table', table: t, t: t.top, b: t.bottom, x0: Math.min(...t.rows.map((r) => r.cells[0].x0)), x1: Math.max(...t.rows.map((r) => r.cells[r.cells.length - 1].x1)) }));
+    const figNodes = figures.map((f) => ({ kind: 'figure', fig: f, t: f.y + f.h, b: f.y, x0: f.x, x1: f.x + f.w }));
+    let seq = null;
+    const tg = taggedSeq(pg, prose.items, figures, HEAD_BAND);
+    let flat;
+    if (tg) {
+      // Tagged page: the author's order. Tables and figures slot in by their place on the page.
+      stats.taggedPages = (stats.taggedPages || 0) + 1;
+      stats.tagged = true;
+      seq = tg.seq;
+      let all = seq.flatMap((n) => n.lines);
+      const toc = extractToc(all, pg.W, pg.H, HEAD_BAND);
+      if (toc) {
+        let at = -1;
+        seq = seq.map((n, k) => { if (at < 0 && n.lines.some((l) => toc.lines.has(l))) at = k; n.lines = n.lines.filter((l) => !toc.lines.has(l)); return n; }).filter((n) => n.lines.length);
+        seq.splice(Math.max(0, Math.min(at, seq.length)), 0, { kind: 'toc', toc, t: toc.t, b: toc.b, x0: toc.x0, x1: toc.x1 });
+      }
+      joinSplitLines(seq);
+      for (const tn of tableNodes) {
+        const k = seq.findIndex((n) => n.kind === 'text' && n.t < tn.t && Math.min(n.x1, tn.x1) - Math.max(n.x0, tn.x0) > 2);
+        seq.splice(k < 0 ? seq.length : k, 0, tn);
+      }
+      seq.push(...figNodes);
+      flat = seq.flatMap((n) => (n.kind === 'text' ? n.lines : []));
+      const cols = countColumns(groupBlocks(flat, figures), flat);
+      if (cols >= 2) { stats.twoColumnPages++; if (cols >= 3) stats.threeColumnPages = (stats.threeColumnPages || 0) + 1; }
+    } else {
+      const all = buildLines(prose, figures);
+      const toc = extractToc(all, pg.W, pg.H, HEAD_BAND);
+      flat = toc ? all.filter((l) => !toc.lines.has(l)) : all;
+      const blocks = groupBlocks(flat, figures);
+      const cols = countColumns(blocks, flat);
+      if (cols >= 2) { stats.twoColumnPages++; if (cols >= 3) stats.threeColumnPages = (stats.threeColumnPages || 0) + 1; }
+      const nodes = [...blocks, ...tableNodes, ...(toc ? [{ kind: 'toc', toc, t: toc.t, b: toc.b, x0: toc.x0, x1: toc.x1 }] : []), ...figNodes];
+      seq = readingOrder(nodes, bodySize(flat));
+    }
+    repairDropCaps(seq, bodySize(flat));
+    const lines = seq.flatMap((n) => (n.kind === 'text' ? n.lines : []));
+    return { pg, scan, lines, tables, figures, seq };
   });
 
   // Body text size: the size carrying the most characters.
@@ -370,9 +246,9 @@ export function layout(rawPages) {
     const { pg } = p;
     if (p.scan) { push({ kind: 'scan', page: pg.n, text: '', tried: !!pg.ocrTried, bbox: { page: pg.n, x: 0, y: 0, w: pg.W, h: pg.H } }); continue; }
 
-    // Tables and figures become one card each, placed in reading order by
-    // their top edge.
-    const tableBlocks = p.tables.map((t) => ({
+    // Tables and figures become one card each, placed in the page's reading order.
+    const cardOf = new Map();
+    for (const t of p.tables) cardOf.set(t, {
       kind: 'table', page: pg.n, y: t.top,
       text: t.rows.map((r) => r.cells.map((c) => c.t.trim()).join(' | ')).join('\n'),
       bbox: { page: pg.n, x: 0, y: t.bottom, w: pg.W, h: t.top - t.bottom },
@@ -380,13 +256,10 @@ export function layout(rawPages) {
         const x0 = Math.min(...r.cells.map((c) => c.x0)), x1 = Math.max(...r.cells.map((c) => c.x1));
         return { page: pg.n, ...box(pg.H, x0, x1, r.y, Math.max(...r.parts.map((q) => q.size))) };
       }),
-    }));
-    stats.tables += tableBlocks.length;
-    for (const f of p.figures) {
-      tableBlocks.push({ kind: 'figure', page: pg.n, y: f.y + f.h, text: f.labels.join(' ').replace(/\s+/g, ' ').trim(), bbox: { page: pg.n, x: f.x, y: f.y, w: f.w, h: f.h } });
-    }
+    });
+    stats.tables += p.tables.length;
+    for (const f of p.figures) cardOf.set(f, { kind: 'figure', page: pg.n, y: f.y + f.h, text: f.labels.join(' ').replace(/\s+/g, ' ').trim(), bbox: { page: pg.n, x: f.x, y: f.y, w: f.w, h: f.h } });
     stats.figures = (stats.figures || 0) + p.figures.length;
-    tableBlocks.sort((a, b) => b.y - a.y);
 
     // Drop running heads and page numbers; mark footnotes.
     const kept = [];
@@ -401,28 +274,34 @@ export function layout(rawPages) {
     }
 
     // Where each column's text normally ends, to spot short lines.
-    const right = {};
-    for (const sd of [0, 1, 2, 3]) {
-      const xs = kept.filter((l) => l.side === sd).map((l) => l.x1).sort((a, b) => a - b);
-      right[sd] = xs.length ? xs[Math.floor(xs.length * 0.9)] : pg.W;
+    const byCol = new Map();
+    for (const l of kept) { if (!byCol.has(l.col)) byCol.set(l.col, []); byCol.get(l.col).push(l); }
+    const right = { left: {} };
+    for (const [c, ls] of byCol) {
+      const x1 = ls.map((l) => l.x1).sort((a, b) => a - b), x0 = ls.map((l) => l.x0).sort((a, b) => a - b);
+      right[c] = x1[Math.floor(x1.length * 0.9)];
+      right.left[c] = x0[Math.floor(x0.length * 0.1)];
     }
-    right.left = {};
-    for (const sd of [0, 1, 2, 3]) {
-      const xs = kept.filter((l) => l.side === sd).map((l) => l.x0).sort((a, b) => a - b);
-      right.left[sd] = xs.length ? xs[Math.floor(xs.length * 0.1)] : 0;
-    }
-    // Lines into paragraphs.
+    // Lines into paragraphs, in the page's reading order.
+    const keep = new Set(kept);
     let para = null;
     const flush = () => { if (para) { push(finish(para, body, levelOf, bodyFont, boldLevel, pg.H)); para = null; } };
-    let ti = 0;
-    for (const l of kept) {
-      while (ti < tableBlocks.length && tableBlocks[ti].y > l.y) { flush(); push(tableBlocks[ti++]); }
-      if (para && continues(para, l, body, right)) { add(para, l); continue; }
+    for (const node of p.seq) {
+      if (node.kind === 'toc') {
+        // A boxed contents list is set aside: one 'contents' block per entry, with its page number.
+        flush();
+        for (const e of node.toc.entries) push({ kind: 'contents', page: pg.n, y: e.t, text: `${e.text}${e.page ? ` Page ${e.page}.` : ''}`, bbox: { page: pg.n, x: e.x0, y: e.b, w: e.x1 - e.x0, h: e.t - e.b } });
+        continue;
+      }
+      if (node.kind !== 'text') { flush(); push(cardOf.get(node.table || node.fig)); continue; }
+      for (const l of node.lines) {
+        if (!keep.has(l)) continue;
+        if (para && continues(para, l, body, right)) { add(para, l); continue; }
+        flush();
+        para = { lines: [l], page: pg.n, x0: l.x0, x1: l.x1, top: l.y, bottom: l.y, size: l.size, foot: l.foot, side: l.side, col: l.col, font: l.font, bold: l.bold, role: l.role };
+      }
       flush();
-      para = { lines: [l], page: pg.n, x0: l.x0, x1: l.x1, top: l.y, bottom: l.y, size: l.size, foot: l.foot, side: l.side, font: l.font, bold: l.bold };
     }
-    flush();
-    while (ti < tableBlocks.length) push(tableBlocks[ti++]);
   }
 
   // Paragraphs that continue across a page or column break: the first block
@@ -430,7 +309,9 @@ export function layout(rawPages) {
   const merged = [];
   for (const b of blocks) {
     const prev = merged[merged.length - 1];
-    if (prev && prev.kind === 'para' && b.kind === 'para' && !/[.!?:;"”’)]$/.test(prev.text) && /^[a-z(]/.test(b.text)) {
+    // (A short line of capitals, such as a date or a kicker, is not a paragraph that goes on.)
+    const capsLine = prev && prev.text.length < 80 && prev.text.replace(/[^A-Za-z]/g, '').replace(/[^A-Z]/g, '').length >= prev.text.replace(/[^A-Za-z]/g, '').length * 0.7;
+    if (prev && prev.kind === 'para' && b.kind === 'para' && !capsLine && Math.abs((prev.size ?? 0) - (b.size ?? 0)) < 0.9 && !/[.!?:;"”’)]$/.test(prev.text) && /^[a-z(]/.test(b.text)) {
       appendText(prev, b);
       prev.pages = [...new Set([...(prev.pages || [prev.page]), b.page])];
       continue;
@@ -438,6 +319,7 @@ export function layout(rawPages) {
     merged.push(b);
   }
 
+  for (const b of merged) if ((b.kind === 'heading' || b.kind === 'para') && b.text.length < 40 && JUMP_RE.test(b.text)) { b.kind = 'other'; delete b.level; delete b.bodyHead; }
   mergeHeadings(merged);
   levelBodyHeadings(merged, boldLevel);
 
@@ -511,6 +393,8 @@ function edge(l, pg) { return l.y > pg.H * (1 - HEAD_BAND) || l.y < pg.H * HEAD_
 
 function continues(para, l, body, right) {
   const last = para.lines[para.lines.length - 1];
+  // One tagged paragraph is one paragraph.
+  if (l.tag != null && l.tag === last.tag && l.foot === para.foot) return true;
   // A paragraph's first line runs the full column width. A short first line
   // with no closing punctuation is a subheading, whatever its font
   // ("Revitalization or Gentrification?" in the Stark paper shares a font id
@@ -520,10 +404,10 @@ function continues(para, l, body, right) {
   // counts if the next line's first word would have fitted on this one.
   if (para.lines.length === 1 && Math.abs(last.size - body) < 0.9 && !/^[a-z]/.test(l.text) &&
       !/[.,;:]$/.test(last.text) && /^[A-Z0-9"“‘']/.test(last.text) && last.text.split(' ').length <= 14 &&
-      last.x0 < (right.left[last.side] ?? last.x0) + last.size * 1.5) {
+      last.x0 < (right.left[last.col] ?? last.x0) + last.size * 1.5) {
     const perChar = (l.x1 - l.x0) / Math.max(1, l.text.length);
     const nextWord = (l.text.split(' ')[0].length + 1) * perChar;
-    if ((right[last.side] ?? last.x1) - last.x1 > nextWord + last.size * 1.5) { para.lead = true; return false; }
+    if ((right[last.col] ?? last.x1) - last.x1 > nextWord + last.size * 1.5) { para.lead = true; return false; }
   }
   if (l.foot !== para.foot) return false;
   // A short bold line on its own is a heading: it neither continues the text above nor takes the
@@ -531,7 +415,7 @@ function continues(para, l, body, right) {
   if (l.bold !== last.bold && (l.bold ? l.text.length < 100 && !/[.,;]$/.test(l.text) : last.text.length < 100 && !/[.,;]$/.test(last.text))) return false;
   // A numbered section label ("2.1 Methods", "Part II") is a line of its own.
   if (isSectionLabel(l.text) || (para.lines.length === 1 && isSectionLabel(last.text))) return false;
-  if (l.side !== last.side && last.side !== 0 && l.side !== 0) return false;
+  if (l.side !== last.side) return false;
   const gap = last.y - l.y;                      // baseline to baseline
   const lead = Math.max(last.size, l.size);
   if (gap <= 0 || gap > lead * 1.75) return false;
@@ -591,6 +475,12 @@ function finish(para, body, levelOf, bodyFont, boldLevel, H) {
   else if (para.lines.length === 1 && text.length < 80 && !/[.,;:]$/.test(text) &&
            (/^(\d+(\.\d+)*\.?|[IVX]+\.|[A-Z]\.)\s+[A-Z]/.test(text) || REFS_RE.test(text) || ABSTRACT_RE.test(text) ||
             (/^[A-Z][A-Z0-9 ,&'’\-\u2013:]{3,}$/.test(text) && /[A-Z]{3}/.test(text)))) { b.kind = 'heading'; b.level = boldLevel; b.bodyHead = true; }
+  // Roles the author tagged: a real heading, a caption, a note.
+  const role = para.role || '';
+  if (/^H[1-6]$/.test(role) && text.length < 300) { b.kind = 'heading'; b.level = +role[1]; delete b.bodyHead; }
+  else if (role === 'Title' && text.length < 300) { b.kind = 'heading'; b.level = 1; delete b.bodyHead; }
+  else if (role === 'Caption') b.kind = 'caption';
+  else if (role === 'Note' || role === 'FENote') b.foot = true;
   if (b.kind === 'heading' && /^(ISBN|ISSN)\b/i.test(text)) { b.kind = 'para'; delete b.level; delete b.bodyHead; }
   return b;
 }

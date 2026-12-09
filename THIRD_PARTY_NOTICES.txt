@@ -12,6 +12,15 @@ Bundled in this release:
     Used to find the main article of a web page.
     https://github.com/mozilla/readability
 
+  English word list, src/documents/wordlist.js (PDF reader)
+    32,000 common English words, used only to mend spaces inside words of
+    display type ("APPRO VALS"). Taken from words_alpha.txt of dwyl/english-words
+    (The Unlicense, public domain: https://github.com/dwyl/english-words),
+    keeping the entries that also rank in the 120,000 most frequent English
+    words of the wordfreq package (Robyn Speer; code Apache-2.0, data CC BY-SA
+    4.0). Only the ranking was used to choose entries; no wordfreq data is
+    copied. Rebuild with scripts/build-wordlist.py.
+
   pdfjs-dist 6.3.289 (Android app only; the PDF reader)
     Licence: Apache License 2.0. Copyright (c) Mozilla and contributors.
     Reads the text and positions out of PDF files, on the phone.
