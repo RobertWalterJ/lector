@@ -36,18 +36,23 @@ final class VoiceCatalog {
     /** One downloadable archive. */
     static final class Pack {
         final String id;        // also the archive name without .tar.bz2, and the folder name
-        final String family;    // "kokoro" or "vits" (Piper voices run on the VITS config)
+        final String family;    // "kokoro", "vits" (Piper voices run on the VITS config) or "supertonic"
         final long bytes;       // exact archive size
         final String sha256;
         final String model;     // model file name inside the pack folder
         final String voicesFile; // kokoro only: voices.bin
+        final String[] required; // every file that must be in the unpacked folder (the model file for most packs)
         Pack(String id, String family, long bytes, String sha256, String model, String voicesFile) {
+            this(id, family, bytes, sha256, model, voicesFile, new String[] {model});
+        }
+        Pack(String id, String family, long bytes, String sha256, String model, String voicesFile, String[] required) {
             this.id = id;
             this.family = family;
             this.bytes = bytes;
             this.sha256 = sha256;
             this.model = model;
             this.voicesFile = voicesFile;
+            this.required = required;
         }
         String url() { return RELEASE + id + ".tar.bz2"; }
         int sizeMB() { return (int) Math.round(bytes / 1_048_576.0); }
@@ -60,7 +65,7 @@ final class VoiceCatalog {
         final String lang;    // BCP-47
         final String pack;
         final int sid;        // speaker id inside the pack
-        final String quality; // "natural" (Kokoro) or "good" (Piper)
+        final String quality; // "studio" (Supertonic), "good" (Piper) or "natural" (Kokoro, the slow one)
         final String licence;
         Voice(String id, String name, String lang, String pack, int sid, String quality, String licence) {
             this.id = id;
@@ -74,6 +79,12 @@ final class VoiceCatalog {
     }
 
     static final Pack[] PACKS = {
+        // Supertonic 2 (Supertone Inc.), English, int8, 44100 Hz. Code MIT; model weights OpenRAIL-M. 10 speakers.
+        // No espeak-ng and no tokens.txt: the pack is seven files, and the engine reads raw characters (see SpeechText).
+        new Pack("sherpa-onnx-supertonic-tts-int8-2026-03-06", "supertonic", 84692981L,
+            "8c74359f63edd5045d47747f65331f0f6dbcbc91d7e898dd756d631295fe3259", "vector_estimator.int8.onnx", null,
+            new String[] {"duration_predictor.int8.onnx", "text_encoder.int8.onnx", "vector_estimator.int8.onnx",
+                "vocoder.int8.onnx", "tts.json", "unicode_indexer.bin", "voice.bin"}),
         // Kokoro v0.19, English, int8. Apache-2.0 (the archive carries the licence file). 11 speakers.
         new Pack("kokoro-int8-en-v0_19", "kokoro", 103248205L,
             "c9f0dd393615805b0bab050c340834d5e684e732aec91c0e860cd30e982c08bd", "model.int8.onnx", "voices.bin"),
@@ -90,13 +101,24 @@ final class VoiceCatalog {
 
     // Kokoro v0.19 speaker order (sherpa-onnx docs): 0 af, 1 af_bella, 2 af_nicole, 3 af_sarah, 4 af_sky,
     // 5 am_adam, 6 am_michael, 7 bf_emma, 8 bf_isabella, 9 bm_george, 10 bm_lewis.
+    // Best quality and quick first (Supertonic, then Piper), the slow Kokoro last. Supertonic sids: 0 to 4 are female (F1 to F5), 5 to 9 male (M1 to M5).
     static final Voice[] VOICES = {
+        new Voice("neural:supertonic-f1", "Ava (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 0, "studio", "OpenRAIL-M"),
+        new Voice("neural:supertonic-f2", "Clara (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 1, "studio", "OpenRAIL-M"),
+        new Voice("neural:supertonic-f3", "Nora (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 2, "studio", "OpenRAIL-M"),
+        new Voice("neural:supertonic-f4", "Hazel (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 3, "studio", "OpenRAIL-M"),
+        new Voice("neural:supertonic-f5", "Iris (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 4, "studio", "OpenRAIL-M"),
+        new Voice("neural:supertonic-m1", "Owen (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 5, "studio", "OpenRAIL-M"),
+        new Voice("neural:supertonic-m2", "Felix (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 6, "studio", "OpenRAIL-M"),
+        new Voice("neural:supertonic-m3", "Silas (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 7, "studio", "OpenRAIL-M"),
+        new Voice("neural:supertonic-m4", "Theo (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 8, "studio", "OpenRAIL-M"),
+        new Voice("neural:supertonic-m5", "Arlo (American)", "en-US", "sherpa-onnx-supertonic-tts-int8-2026-03-06", 9, "studio", "OpenRAIL-M"),
+        new Voice("neural:piper-joe", "Joe (American)", "en-US", "vits-piper-en_US-joe-medium", 0, "good", "CC0"),
+        new Voice("neural:piper-cori", "Cori (English)", "en-GB", "vits-piper-en_GB-cori-medium", 0, "good", "Public domain"),
+        new Voice("neural:piper-alba", "Alba (Scottish)", "en-GB", "vits-piper-en_GB-alba-medium", 0, "good", "CC-BY-4.0"),
         new Voice("neural:kokoro-bella", "Bella (American)", "en-US", "kokoro-int8-en-v0_19", 1, "natural", "Apache-2.0"),
         new Voice("neural:kokoro-michael", "Michael (American)", "en-US", "kokoro-int8-en-v0_19", 6, "natural", "Apache-2.0"),
         new Voice("neural:kokoro-emma", "Emma (British)", "en-GB", "kokoro-int8-en-v0_19", 7, "natural", "Apache-2.0"),
-        new Voice("neural:piper-alba", "Alba (Scottish)", "en-GB", "vits-piper-en_GB-alba-medium", 0, "good", "CC-BY-4.0"),
-        new Voice("neural:piper-cori", "Cori (English)", "en-GB", "vits-piper-en_GB-cori-medium", 0, "good", "Public domain"),
-        new Voice("neural:piper-joe", "Joe (American)", "en-US", "vits-piper-en_US-joe-medium", 0, "good", "CC0"),
     };
 
     private VoiceCatalog() {}
@@ -170,7 +192,7 @@ final class VoiceCatalog {
         deleteTree(tmp);
         try {
             unpack(part, tmp, p.bytes, cancel, progress);
-            if (!new File(tmp, p.model).isFile()) throw new IOException("bad-archive");
+            for (String f : p.required) if (!new File(tmp, f).isFile()) throw new IOException("bad-archive");
             File dest = packDir(ctx, p);
             deleteTree(dest);
             if (!tmp.renameTo(dest)) throw new IOException("storage");

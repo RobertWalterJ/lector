@@ -335,3 +335,24 @@ Magazine and newsletter pages read across rows (each line ran straight across al
 - **Boxed contents lists** ("Inside this issue": entries each with a page number) are detected and set aside as one block per entry, counted with the other set-aside items. Chosen over reading them because they repeat headlines the reader meets anyway.
 - **Known limits.** Letter-spaced text with no word gaps at all ("c o n c e r n s a b o u t") is joined into one run. Text on a rotated baseline is still skipped at extraction. An untagged page can still split a paragraph that continues from the bottom of one column to a capitalised word at the top of the next.
 
+## 10 December 2026: Supertonic voices added (0.8.7)
+
+Kokoro is the only voice that sounds clearly better than Piper medium, and it is too slow on a phone. We looked for something between the two. Real-time factor (synthesis time / audio length) with the exact packs on sherpa-onnx 1.13.8, 4 threads on a 4-core x86 computer. A phone is 2 to 4 times slower, so the bar for a voice that keeps up is about 0.25 on the computer.
+
+| Voice | RTF | Verdict |
+|---|---|---|
+| Kokoro int8 | 1.27 | too slow (kept, labelled "Natural, slower") |
+| Piper Cori medium | 0.06 | quick |
+| Piper Cori high | 0.26 | just over the bar |
+| Piper Lessac high | 0.19 | under the bar, but left out: its voice data is under the Lessac Blizzard 2013 licence, not an open licence |
+| Kitten nano | 0.245 | at the bar, but sounds worse than Piper |
+| Kitten mini | 0.58 | too slow |
+| Supertonic | 0.05 | fastest of all and the best sounding of the quick ones: added |
+| Pocket | 0.49 to 0.69 | too slow |
+
+- **Supertonic 2** (`sherpa-onnx-supertonic-tts-int8-2026-03-06`, 81 MB, 44100 Hz, 10 voices: Ava, Clara, Nora, Hazel, Iris are female; Owen, Felix, Silas, Theo, Arlo are male). Code is MIT; the model weights are OpenRAIL-M, which allows free redistribution and commercial use with use restrictions, so the licence is in THIRD_PARTY_NOTICES.txt. Quality value "studio", labelled "Natural, quick", listed first in the Voices screen.
+- **Piper Lessac high** was fast enough but is left out: its MODEL_CARD names only the Lessac Blizzard 2013 dataset licence, which is not an open licence, and the app only ships openly licensed voices.
+- **Why not the others.** Kitten mini and Pocket are too slow. Kitten nano is fast enough but sounds worse than Piper. Cori high is just over the bar.
+- **Numbers.** Supertonic has no espeak-ng front end and reads the characters it is given. Measured by comparing audio lengths: "215 units" took as long as "two one five units" (1.78 s against 1.79 s, and 2.16 s for "two hundred fifteen units"), and "12%" came out shorter than "twelve". `SpeechText.java` therefore turns numbers, years, ordinals, money, percent, clock times and a few abbreviations (Mr., Dr., St., Ave. and similar) into words before text goes to a Supertonic voice. Kokoro and Piper are unchanged because espeak-ng does this for them.
+- **Order and labels.** The Voices screen lists Supertonic, then Piper, then Kokoro. Only Kokoro says "Natural, slower".
+- **Sample rate.** The audio track is built from the sample rate the engine reports, and the exporter resamples to its own 44100 Hz, so 44100 needed no change there.

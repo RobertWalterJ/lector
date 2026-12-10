@@ -7,6 +7,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts;
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig;
+import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig;
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig;
 import java.io.File;
 import java.io.IOException;
@@ -24,7 +25,7 @@ import java.util.regex.Pattern;
  * <pre>
  *   Synth s = Synth.get(context);
  *   Synth.Pcm pcm = s.synthesize("Hello there.", "neural:kokoro-bella", 1.0f);
- *   // pcm.samples is mono 16-bit PCM, pcm.sampleRate is 24000 (Kokoro) or 22050 (Piper)
+ *   // pcm.samples is mono 16-bit PCM, pcm.sampleRate is 24000 (Kokoro), 22050 (Piper) or 44100 (Supertonic)
  * </pre>
  *
  * Up to two voice packs are held in memory (the least recently used one is let go when a third is asked for),
@@ -100,6 +101,8 @@ public final class Synth {
         if (v == null) throw new IOException("unknown-voice");
         VoiceCatalog.Pack pack = VoiceCatalog.pack(v.pack);
         String clean = text == null ? "" : text.trim();
+        // Supertonic has no espeak-ng front end and reads raw characters: say numbers, money and abbreviations as words.
+        if ("supertonic".equals(pack.family)) clean = SpeechText.forSupertonic(clean).trim();
         float speed = Math.max(0.5f, Math.min(3f, rate));
         for (int attempt = 0; attempt < 3; attempt++) {
             Engine e = engine(pack);
@@ -203,7 +206,17 @@ public final class Synth {
         String model = new File(dir, p.model).getPath();
 
         OfflineTtsModelConfig mc = new OfflineTtsModelConfig();
-        if ("kokoro".equals(p.family)) {
+        if ("supertonic".equals(p.family)) {
+            OfflineTtsSupertonicModelConfig st = new OfflineTtsSupertonicModelConfig();
+            st.setDurationPredictor(new File(dir, "duration_predictor.int8.onnx").getPath());
+            st.setTextEncoder(new File(dir, "text_encoder.int8.onnx").getPath());
+            st.setVectorEstimator(model); // vector_estimator.int8.onnx
+            st.setVocoder(new File(dir, "vocoder.int8.onnx").getPath());
+            st.setTtsJson(new File(dir, "tts.json").getPath());
+            st.setUnicodeIndexer(new File(dir, "unicode_indexer.bin").getPath());
+            st.setVoiceStyle(new File(dir, "voice.bin").getPath());
+            mc.setSupertonic(st);
+        } else if ("kokoro".equals(p.family)) {
             OfflineTtsKokoroModelConfig k = new OfflineTtsKokoroModelConfig();
             k.setModel(model);
             k.setVoices(new File(dir, p.voicesFile).getPath());

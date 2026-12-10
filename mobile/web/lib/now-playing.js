@@ -58,7 +58,7 @@ export function matchingChip(v) {
 const looksLikeCode = (name) => /^[a-z]{2,3}([-_][A-Za-z0-9]+)+$/.test(String(name ?? '').trim());
 
 /**
- * How a natural voice is described: Kokoro (quality "natural") is the heavier, slower one; Piper (quality "good") is quick.
+ * How a natural voice is described: Kokoro (quality "natural") is the heavier, slower one; Supertonic (quality "studio") and Piper (quality "good") are quick.
  * @param {{quality?: string}} v
  */
 export function speedNote(v) {
@@ -69,15 +69,15 @@ const shortName = (name) => String(name ?? '').replace(/\s*\(.*\)\s*$/, '').trim
 
 /**
  * The toast for a voice that cannot keep up: "Bella is too slow on this phone to read without pauses. Cori, Alba and Joe keep up."
- * Quick voices are the installed Piper ones; "Piper voices" stands in when none is installed yet.
+ * Quick voices are the installed Supertonic and Piper ones (the first three are named); "Supertonic or Piper voices" stands in when none is installed yet.
  * @param {object[]} voices  the reader's list
  * @param {string} voiceId  the voice that fell behind
  */
 export function slowVoiceMessage(voices, voiceId) {
   const list = Array.isArray(voices) ? voices : [];
   const me = shortName(list.find((v) => v?.id === voiceId)?.name) || 'This voice';
-  const quick = list.filter((v) => v?.engine === 'neural' && String(v.id).startsWith('neural:piper-') && v.installed).map((v) => shortName(v.name)).filter(Boolean);
-  const names = quick.length === 0 ? 'Piper voices'
+  const quick = list.filter((v) => v?.engine === 'neural' && /^neural:(piper|supertonic)-/.test(String(v.id)) && v.installed).map((v) => shortName(v.name)).filter(Boolean).slice(0, 3);
+  const names = quick.length === 0 ? 'Supertonic or Piper voices'
     : quick.length === 1 ? quick[0]
       : `${quick.slice(0, -1).join(', ')} and ${quick.at(-1)}`;
   return `${me} is too slow on this phone to read without pauses. ${names} ${quick.length === 1 ? 'keeps' : 'keep'} up.`;

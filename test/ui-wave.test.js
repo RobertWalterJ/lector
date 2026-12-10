@@ -38,6 +38,11 @@ describe('voices screen', () => {
     expect(g.hiddenSystem).toBe(1);
     expect(groupVoices(list, { phoneLanguage: 'en-CA', showAll: true }).system).toHaveLength(3);
   });
+  it('lists Supertonic first, then Piper, then Kokoro last', () => {
+    const v = (id, quality) => ({ id, name: id, engine: 'neural', quality });
+    const g = groupVoices([v('k', 'natural'), v('p', 'good'), v('s', 'studio'), v('p2', 'good'), v('s2', 'studio')]);
+    expect(g.neural.map((x) => x.id)).toEqual(['s', 's2', 'p', 'p2', 'k']);
+  });
   it('gives code-like phone voices a readable name', () => {
     const g = groupVoices(list, { phoneLanguage: 'en' });
     expect(g.system[0].label).toMatch(/English/);

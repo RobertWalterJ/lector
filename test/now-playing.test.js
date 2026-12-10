@@ -96,6 +96,11 @@ describe('voices already on the phone', () => {
     expect(speedNote({ quality: 'natural' })).toBe('Natural, slower');
     expect(speedNote({ quality: 'good' })).toBe('Natural, quick');
   });
+  it('calls Supertonic (studio) quick, and only Kokoro slower', () => {
+    expect(speedNote({ quality: 'studio' })).toBe('Natural, quick');
+    expect(speedNote({})).toBe('Natural, quick');
+    expect(speedNote({ quality: 'natural' })).toBe('Natural, slower');
+  });
   it('does not list a removed natural voice as in use', () => {
     const v = installedVoices(list, 'neural:jenny');
     expect(v.some((x) => x.selected)).toBe(false);
@@ -113,7 +118,11 @@ describe('slow voice message', () => {
   it('names the voice and the installed quick ones', () => {
     expect(slowVoiceMessage(list, 'neural:kokoro-bella')).toBe('Bella is too slow on this phone to read without pauses. Cori and Alba keep up.');
   });
-  it('falls back to Piper voices when none is installed', () => {
-    expect(slowVoiceMessage([list[0]], 'neural:kokoro-bella')).toContain('Piper voices keep up.');
+  it('falls back to Supertonic or Piper voices when none is installed', () => {
+    expect(slowVoiceMessage([list[0]], 'neural:kokoro-bella')).toContain('Supertonic or Piper voices keep up.');
+  });
+  it('names Supertonic voices too, at most three', () => {
+    const many = ['Ava', 'Clara', 'Nora', 'Hazel'].map((n, i) => ({ id: `neural:supertonic-f${i + 1}`, name: `${n} (American)`, engine: 'neural', installed: true }));
+    expect(slowVoiceMessage([list[0], ...many], 'neural:kokoro-bella')).toBe('Bella is too slow on this phone to read without pauses. Ava, Clara and Nora keep up.');
   });
 });

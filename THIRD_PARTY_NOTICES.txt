@@ -74,6 +74,11 @@ Bundled in this release:
     Cori (Piper): public domain, LibriVox recordings, voice trained by Bryce
     Beattie, https://brycebeattie.com/files/tts/
     Joe (Piper): CC0, Nabu Casa voice datasets, https://github.com/NabuCasa/voice-datasets
+    Supertonic 2, English int8 (Ava, Clara, Nora, Hazel, Iris, Owen, Felix, Silas,
+    Theo, Arlo): code MIT, copyright (c) 2025 Supertone Inc.; model weights
+    OpenRAIL-M, https://huggingface.co/Supertone/supertonic-2/blob/main/LICENSE
+    The OpenRAIL-M use restrictions pass to anyone who uses the voice. Packaged
+    for sherpa-onnx by k2-fsa. https://github.com/supertone-inc/supertonic
     Piper voices: https://github.com/rhasspy/piper
 
   Apache Commons Compress 1.27.1 (Android app only)
@@ -150,7 +155,6 @@ licence file beside it):
 Planned for later phases (listed now so nothing is a surprise):
 
   pdf.js (pdfjs-dist)         - Apache License 2.0
-  Supertonic                  - OpenRAIL-M (only if adopted; compatibility to be confirmed)
 
 Development tools (esbuild, Vitest, jsdom) are used to build and test the
 extension and are not part of the published package.

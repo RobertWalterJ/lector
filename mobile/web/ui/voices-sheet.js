@@ -53,7 +53,9 @@ const looksLikeCode = (name) => /^[a-z]{2,3}([-_][A-Za-z0-9]+)+$/.test(String(na
  * @param {{phoneLanguage?: string, selected?: string, showAll?: boolean}} [o]
  */
 export function groupVoices(voices, { phoneLanguage = 'en', selected = '', showAll = false } = {}) {
-  const neural = voices.filter((v) => v.engine === 'neural');
+  // Best and quick first: Supertonic ("studio"), then Piper ("good"), then the slower Kokoro ("natural"). Array sort is stable, so the plugin's order holds within each group.
+  const rank = (v) => (v.quality === 'studio' ? 0 : v.quality === 'natural' ? 2 : 1);
+  const neural = voices.filter((v) => v.engine === 'neural').sort((a, b) => rank(a) - rank(b));
   const system = voices.filter((v) => v.engine !== 'neural');
   const base = String(phoneLanguage).toLowerCase().split('-')[0];
   const local = system.filter((v) => String(v.lang || '').toLowerCase().replace('_', '-').startsWith(base) || v.id === selected);
@@ -107,7 +109,7 @@ export function openVoicesSheet(o) {
           h('div', { class: 'voice2-top' },
             h('span', { class: 'voice-name' }, h('span', { class: 'voice-label', text: v.name }), h('span', { class: 'voice-detail', text: detail })),
             on ? h('span', { class: 'voice-check', attrs: { 'aria-label': 'In use' } }, icon('check', 22)) : null),
-          mates.length && !v.installed ? h('p', { class: 'voice2-note', text: `Comes in one download with ${mates.join(' and ')}.` }) : null,
+          mates.length && !v.installed ? h('p', { class: 'voice2-note', text: mates.length > 3 ? `Comes in one download with ${mates.length} other voices.` : `Comes in one download with ${mates.join(' and ')}.` }) : null,
           actions);
         if (prog) {
           const pct = Math.round(prog.fraction * 100);
