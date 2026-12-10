@@ -62,7 +62,29 @@ const looksLikeCode = (name) => /^[a-z]{2,3}([-_][A-Za-z0-9]+)+$/.test(String(na
  * @param {{quality?: string}} v
  */
 export function speedNote(v) {
+  if (v?.quality === 'studio') return 'Recommended: natural and quick';
   return v?.quality === 'natural' ? 'Natural, slower' : 'Natural, quick';
+}
+
+/** The voice Lector reads with by default once a Supertonic voice is on the phone: Ava. */
+export const SUPERTONIC_DEFAULT = 'neural:supertonic-f1';
+
+/**
+ * Supertonic is the default natural voice. Returns the Supertonic voice to switch to, or null to leave
+ * the voice alone. Only the phone's default voice, a Kokoro voice (slow on phones) or a natural voice
+ * that is no longer on the phone is replaced; a Piper voice or a particular phone voice someone chose stays.
+ * @param {object[]} voices  [{id, installed, quality}] as the reader lists them
+ */
+export function supertonicDefault(voices, currentId) {
+  const list = Array.isArray(voices) ? voices : [];
+  const ready = list.filter((v) => v?.quality === 'studio' && v.installed);
+  if (!ready.length) return null;
+  const cur = String(currentId ?? '');
+  const now = list.find((v) => v?.id === cur);
+  if (now?.quality === 'studio' && now.installed) return null;
+  const replace = !cur || cur === 'system:default' || now?.quality === 'natural' || (cur.startsWith('neural:') && !now?.installed);
+  if (!replace) return null;
+  return (ready.find((v) => v.id === SUPERTONIC_DEFAULT) ?? ready[0]).id;
 }
 
 const shortName = (name) => String(name ?? '').replace(/\s*\(.*\)\s*$/, '').trim();

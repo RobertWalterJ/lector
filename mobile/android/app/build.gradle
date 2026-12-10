@@ -15,7 +15,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         // CI passes the run number so each build installs over the last one.
         versionCode((System.getenv("LECTOR_VERSION_CODE") ?: "1") as Integer)
-        versionName "0.8.7"
+        versionName "0.8.8"
         // The neural voices ship arm64-v8a only (every current phone). The sherpa-onnx AAR carries four
         // ABIs (about 150 MB of native libraries); this keeps just the one, and drops x86 emulators.
         ndk {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
 import { SPEED } from '../src/constants.js';
-import { SPEED_CHIPS, atLimit, clampSpeed, installedVoices, matchingChip, speedNote, slowVoiceMessage, speedButtonLabel, speedLabel, speedNumber, speedWords, stepSpeed } from '../mobile/web/lib/now-playing.js';
+import { SPEED_CHIPS, atLimit, clampSpeed, installedVoices, matchingChip, speedNote, slowVoiceMessage, supertonicDefault, speedButtonLabel, speedLabel, speedNumber, speedWords, stepSpeed } from '../mobile/web/lib/now-playing.js';
 
 describe('speed stepping', () => {
   it('moves by a tenth, without float noise', () => {
@@ -96,8 +96,8 @@ describe('voices already on the phone', () => {
     expect(speedNote({ quality: 'natural' })).toBe('Natural, slower');
     expect(speedNote({ quality: 'good' })).toBe('Natural, quick');
   });
-  it('calls Supertonic (studio) quick, and only Kokoro slower', () => {
-    expect(speedNote({ quality: 'studio' })).toBe('Natural, quick');
+  it('recommends Supertonic (studio), and calls only Kokoro slower', () => {
+    expect(speedNote({ quality: 'studio' })).toBe('Recommended: natural and quick');
     expect(speedNote({})).toBe('Natural, quick');
     expect(speedNote({ quality: 'natural' })).toBe('Natural, slower');
   });
@@ -124,5 +124,25 @@ describe('slow voice message', () => {
   it('names Supertonic voices too, at most three', () => {
     const many = ['Ava', 'Clara', 'Nora', 'Hazel'].map((n, i) => ({ id: `neural:supertonic-f${i + 1}`, name: `${n} (American)`, engine: 'neural', installed: true }));
     expect(slowVoiceMessage([list[0], ...many], 'neural:kokoro-bella')).toBe('Bella is too slow on this phone to read without pauses. Ava, Clara and Nora keep up.');
+  });
+});
+
+describe('supertonicDefault', () => {
+  const st = (n, installed = true) => ({ id: `neural:supertonic-${n}`, quality: 'studio', installed });
+  const list = [st('f1'), st('f2'), { id: 'neural:kokoro-emma', quality: 'natural', installed: true }, { id: 'neural:piper-cori', quality: 'good', installed: true }, { id: 'system:default', installed: true }, { id: 'system:en-gb-x-1', installed: true }];
+  it('moves the phone default and Kokoro voices to Ava', () => {
+    expect(supertonicDefault(list, 'system:default')).toBe('neural:supertonic-f1');
+    expect(supertonicDefault(list, '')).toBe('neural:supertonic-f1');
+    expect(supertonicDefault(list, 'neural:kokoro-emma')).toBe('neural:supertonic-f1');
+    expect(supertonicDefault(list, 'neural:gone')).toBe('neural:supertonic-f1');
+  });
+  it('leaves a Supertonic, Piper or chosen phone voice alone', () => {
+    expect(supertonicDefault(list, 'neural:supertonic-f2')).toBeNull();
+    expect(supertonicDefault(list, 'neural:piper-cori')).toBeNull();
+    expect(supertonicDefault(list, 'system:en-gb-x-1')).toBeNull();
+  });
+  it('does nothing until Supertonic is on the phone', () => {
+    expect(supertonicDefault([st('f1', false)], 'system:default')).toBeNull();
+    expect(supertonicDefault(null, 'system:default')).toBeNull();
   });
 });

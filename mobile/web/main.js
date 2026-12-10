@@ -59,7 +59,7 @@ import { openQuickSheet } from './ui/quick-sheet.js';
 import { buildPlaybackOptions } from './ui/playback-options.js';
 import { createScreenKeeper, keepScreenWanted } from './lib/keep-screen.js';
 import { toast } from './ui/toast.js';
-import { slowVoiceMessage } from './lib/now-playing.js';
+import { slowVoiceMessage, supertonicDefault } from './lib/now-playing.js';
 import { openVoicesSheet, SAMPLE_TEXT } from './ui/voices-sheet.js';
 import { openProgressSheet } from './ui/progress-sheet.js';
 import { openShareSheet, durationLabel, textWithSource } from './ui/share-sheet.js';
@@ -166,6 +166,13 @@ if (controller.kind === 'native' && isNeuralVoice(prefs.voiceURI)) {
     }
   }).catch(() => {});
 }
+// Once, after the update that made Supertonic the default: move to it if it is already on the phone.
+try {
+  if (localStorage.getItem('lector-supertonic-default') !== '1') {
+    localStorage.setItem('lector-supertonic-default', '1');
+    preferSupertonic({ announce: true });
+  }
+} catch { /* no storage: leave the voice alone */ }
 
 const phoneDark = matchMedia('(prefers-color-scheme: dark)');
 const shownPrefs = () => effectivePrefs(prefs, phoneDark.matches);
@@ -1280,6 +1287,20 @@ async function manageShelf(id) {
 
 // ---- voices ---------------------------------------------------------------------------------------
 /** Switches the voice (live, if reading) and remembers it. `id` is a native voice id such as "neural:..." or "system:default". */
+/**
+ * Supertonic is the default natural voice: switches to it when it is on the phone and the current voice is
+ * the phone default or a slow one (see supertonicDefault). `announce` says so in a toast.
+ */
+async function preferSupertonic({ announce = false } = {}) {
+  if (controller.kind !== 'native') return;
+  const list = await Promise.resolve(controller.voices?.()).catch(() => []);
+  const id = supertonicDefault(list, controller.voiceId);
+  if (!id) return;
+  chooseVoice(id);
+  const name = String(list.find((v) => v.id === id)?.name ?? 'Ava').replace(/\s*\(.*\)\s*$/, '');
+  if (announce) toast(`Reading with ${name}, a Supertonic voice. You can change it in Voices.`);
+}
+
 function chooseVoice(id) {
   const uri = fromVoiceId(id);
   currentVoice = uri;
@@ -1295,7 +1316,7 @@ function openVoices() {
     getVoiceId: () => controller.voiceId,
     onSelect: (id) => chooseVoice(id),
     onSample: (id) => controller.sample(SAMPLE_TEXT, id),
-    onChanged: () => settings.refreshVoice(),
+    onChanged: () => { settings.refreshVoice(); preferSupertonic({ announce: true }); },
     say: () => {},
   });
 }
