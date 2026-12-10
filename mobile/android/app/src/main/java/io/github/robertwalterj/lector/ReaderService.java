@@ -852,7 +852,11 @@ public class ReaderService extends Service {
                     if (feedSentence >= n || feedSentence > playing + NEURAL_AHEAD) return;
                     String text = myTexts.get(feedSentence);
                     // The run's first chunk is short so the first sound comes fast; every later chunk is longer.
-                    List<int[]> spans = Chunker.spans(text, feedSentence == from ? Chunker.FIRST_WORDS : Chunker.LATER_WORDS, Chunker.LATER_WORDS);
+                    // A quick voice (Supertonic) gets longer chunks: very short ones come out slow and choppy from it.
+                    boolean quick = Synth.isQuick(voice);
+                    int first = quick ? Chunker.QUICK_FIRST_WORDS : Chunker.FIRST_WORDS;
+                    int later = quick ? Chunker.QUICK_LATER_WORDS : Chunker.LATER_WORDS;
+                    List<int[]> spans = Chunker.spans(text, feedSentence == from ? first : later, later);
                     if (spans.isEmpty()) {
                         unsent.add(new Piece(feedSentence, "", 0, true, true)); // blank: no speech, just its pause
                     } else {

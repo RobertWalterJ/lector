@@ -55,7 +55,10 @@ const looksLikeCode = (name) => /^[a-z]{2,3}([-_][A-Za-z0-9]+)+$/.test(String(na
 export function groupVoices(voices, { phoneLanguage = 'en', selected = '', showAll = false } = {}) {
   // Best and quick first: Supertonic ("studio"), then Piper ("good"), then the slower Kokoro ("natural"). Array sort is stable, so the plugin's order holds within each group.
   const rank = (v) => (v.quality === 'studio' ? 0 : v.quality === 'natural' ? 2 : 1);
-  const neural = voices.filter((v) => v.engine === 'neural').sort((a, b) => rank(a) - rank(b));
+  const all = voices.filter((v) => v.engine === 'neural').sort((a, b) => rank(a) - rank(b));
+  // Kokoro ("natural") is too slow to keep pace on most phones: it gets its own list further down.
+  const neural = all.filter((v) => v.quality !== 'natural');
+  const slow = all.filter((v) => v.quality === 'natural');
   const system = voices.filter((v) => v.engine !== 'neural');
   const base = String(phoneLanguage).toLowerCase().split('-')[0];
   const local = system.filter((v) => String(v.lang || '').toLowerCase().replace('_', '-').startsWith(base) || v.id === selected);
@@ -69,7 +72,7 @@ export function groupVoices(voices, { phoneLanguage = 'en', selected = '', showA
     }
     return { ...v, label: v.name, detail: languageName(v.lang) };
   });
-  return { neural, system: named, hiddenSystem: system.length - shown.length };
+  return { neural, slow, system: named, hiddenSystem: system.length - shown.length };
 }
 
 /**
@@ -148,6 +151,7 @@ export function openVoicesSheet(o) {
         holder.replaceChildren(
           section('Natural voices', ...(g.neural.length ? g.neural.map(neuralRow) : [h('p', { class: 'muted pad', text: 'No natural voices are available.' })])),
           section('Your phone’s voices', sysBox),
+          ...(g.slow.length ? [section('Slower voices', h('p', { class: 'muted pad', text: 'These sound natural but are too slow for most phones, so reading can pause between phrases.' }), ...g.slow.map(neuralRow))] : []),
         );
       }
 

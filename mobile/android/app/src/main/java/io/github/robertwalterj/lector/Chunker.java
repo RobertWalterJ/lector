@@ -19,6 +19,9 @@ final class Chunker {
     static final int FIRST_WORDS = 6;
     /** Words in every later chunk. */
     static final int LATER_WORDS = 20;
+    /** First and later chunk sizes for a quick voice (Supertonic), which phrases short pieces slowly. */
+    static final int QUICK_FIRST_WORDS = 12;
+    static final int QUICK_LATER_WORDS = 32;
     /** A cut at a clause mark must leave at least this many words before it. */
     static final int MIN_CLAUSE_WORDS = 3;
 

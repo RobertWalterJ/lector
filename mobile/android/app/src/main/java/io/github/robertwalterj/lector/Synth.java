@@ -103,7 +103,8 @@ public final class Synth {
         String clean = text == null ? "" : text.trim();
         // Supertonic has no espeak-ng front end and reads raw characters: say numbers, money and abbreviations as words.
         if ("supertonic".equals(pack.family)) clean = SpeechText.forSupertonic(clean).trim();
-        float speed = Math.max(0.5f, Math.min(3f, rate));
+        // Each voice family speaks at its own natural pace; scale so 1.0 means about the same words a minute for all.
+        float speed = Math.max(0.5f, Math.min(3f, rate * paceOf(pack.family)));
         for (int attempt = 0; attempt < 3; attempt++) {
             Engine e = engine(pack);
             synchronized (e.lock) {
@@ -123,6 +124,22 @@ public final class Synth {
             }
         }
         throw new IOException("engine-failed: voice engine was unloaded");
+    }
+
+    /**
+     * Supertonic at speed 1.0 speaks about 146 words a minute where Kokoro and Piper speak about 205 (measured on the
+     * same text), so at the same speed setting it sounded like slow motion. Its speed is scaled to match.
+     */
+    static final float SUPERTONIC_PACE = 1.4f;
+
+    static float paceOf(String family) {
+        return "supertonic".equals(family) ? SUPERTONIC_PACE : 1f;
+    }
+
+    /** True for a voice fast enough to make whole clauses at once: longer chunks keep its phrasing natural. */
+    public static boolean isQuick(String voiceId) {
+        VoiceCatalog.Voice v = VoiceCatalog.voice(voiceId);
+        return v != null && "supertonic".equals(VoiceCatalog.pack(v.pack).family);
     }
 
     /** The sample rate of a voice's pack, loading it if needed (the player needs it before the first sentence). */
