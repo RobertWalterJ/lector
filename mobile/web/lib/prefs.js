@@ -46,24 +46,40 @@ export function sanitizeExtras(input) {
   };
 }
 
-export function loadPrefs(storage = globalThis.localStorage) {
+/** The page's storage, or null when the browser refuses it (blocked, or a private mode that throws). */
+const defaultStorage = () => {
+  try { return globalThis.localStorage ?? null; } catch { return null; }
+};
+
+let unsaved = null; // the latest settings a failed write could not keep, so they still hold until the app restarts
+
+/** Whatever is stored, made safe. Damaged or partial text, or no storage at all, gives the defaults; valid keys are kept. */
+export function loadPrefs(storage = defaultStorage()) {
   let raw = null;
   try {
-    raw = JSON.parse(storage.getItem(PREFS_KEY) ?? 'null');
+    raw = JSON.parse(storage?.getItem(PREFS_KEY) ?? 'null');
   } catch {
     raw = null;
   }
-  const src = raw ?? ANDROID_DEFAULTS;
+  // A stored value that is not an object (a number, a list) is not settings.
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : unsaved ?? ANDROID_DEFAULTS;
   return { ...sanitizePrefs(src), ...sanitizeExtras(src) };
 }
 
-export function savePrefs(prefs, storage = globalThis.localStorage) {
+/** Saves, and hands back what it saved. A full or missing store is not an error: the settings hold for this session. */
+export function savePrefs(prefs, storage = defaultStorage()) {
   const clean = { ...sanitizePrefs(prefs), ...sanitizeExtras(prefs) };
-  storage.setItem(PREFS_KEY, JSON.stringify(clean));
+  try {
+    if (!storage) throw new Error('no storage');
+    storage.setItem(PREFS_KEY, JSON.stringify(clean));
+    unsaved = null;
+  } catch {
+    unsaved = clean; // quota or privacy mode: not remembered after a restart, but kept for this session
+  }
   return clean;
 }
 
-export function updatePrefs(patch, storage = globalThis.localStorage) {
+export function updatePrefs(patch, storage = defaultStorage()) {
   return savePrefs({ ...loadPrefs(storage), ...patch }, storage);
 }
 

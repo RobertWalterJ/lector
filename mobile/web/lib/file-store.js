@@ -5,21 +5,16 @@
 // Two stores in one database: 'files' holds the bytes, 'index' holds the small size and last-used
 // rows, so working out what to evict never has to read a whole PDF.
 
+import { lazyOpen } from './idb-open.js';
+
 export const FILE_STORE = Object.freeze({ DB: 'lector-files', FILES: 'files', INDEX: 'index', MAX_BYTES: 300 * 1024 * 1024 });
 
 /** @param {IDBFactory} [idb] @param {{maxBytes?: number}} [opts] */
 export function createFileStore(idb = globalThis.indexedDB, { maxBytes = FILE_STORE.MAX_BYTES } = {}) {
-  let dbp = null;
-  const db = () =>
-    (dbp ??= new Promise((resolve, reject) => {
-      const req = idb.open(FILE_STORE.DB, 1);
-      req.onupgradeneeded = () => {
-        req.result.createObjectStore(FILE_STORE.FILES, { keyPath: 'key' });
-        req.result.createObjectStore(FILE_STORE.INDEX, { keyPath: 'key' });
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    }));
+  const db = lazyOpen(idb, FILE_STORE.DB, 1, (d) => {
+    d.createObjectStore(FILE_STORE.FILES, { keyPath: 'key' });
+    d.createObjectStore(FILE_STORE.INDEX, { keyPath: 'key' });
+  });
   /** Runs fn(files, index) in one transaction; resolves with fn's returned request's result, if any. */
   const tx = async (mode, fn) => {
     const d = await db();
@@ -33,7 +28,9 @@ export function createFileStore(idb = globalThis.indexedDB, { maxBytes = FILE_ST
   };
   const rows = async () => {
     const r = await tx('readonly', (_f, i) => i.getAll());
-    return Array.isArray(r) ? r : [];
+    return (Array.isArray(r) ? r : [])
+      .filter((x) => x && typeof x === 'object' && typeof x.key === 'string')
+      .map((x) => ({ ...x, size: Number.isFinite(x.size) && x.size >= 0 ? x.size : 0, lastUsed: Number.isFinite(x.lastUsed) ? x.lastUsed : 0 }));
   };
   const drop = (keys) => tx('readwrite', (f, i) => keys.forEach((k) => { f.delete(k); i.delete(k); }));
 
@@ -65,6 +62,11 @@ export function createFileStore(idb = globalThis.indexedDB, { maxBytes = FILE_ST
     async get(key, now = Date.now()) {
       const row = await tx('readonly', (f) => f.get(key));
       if (!row) return null;
+      // Bytes that are not bytes (a damaged row) are dropped, and Pages says the file needs opening again.
+      if (!(row.bytes instanceof Uint8Array) && !(row.bytes instanceof ArrayBuffer)) {
+        drop([key]).catch(() => {});
+        return null;
+      }
       tx('readwrite', (_f, i) => i.put({ key, size: row.bytes.byteLength, lastUsed: now })).catch(() => {});
       return row.bytes instanceof Uint8Array ? row.bytes : new Uint8Array(row.bytes);
     },

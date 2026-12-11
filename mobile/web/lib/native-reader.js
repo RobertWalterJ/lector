@@ -16,11 +16,19 @@ import { PACING, SPEED } from '../../../src/constants.js';
 import { applyPronunciations, mapToOriginal } from '../../../src/pronunciation/dictionary.js';
 import { wordAt } from '../../../src/playback/sentences.js';
 import { STATES } from '../../../src/playback/controller.js';
+import { withTimeout } from './timeout.js';
 
 export { STATES };
 
 /** Native pause after a sentence when none is asked for: the plugin uses its own default (neural 150 ms, phone voice 0). */
 export const DEFAULT_PAUSE = -1;
+
+/**
+ * How long the reader may go without hearing anything from the service before the app checks on it.
+ * Starting (a voice loading, a first sentence being made) can take a while; once reading, words arrive
+ * every second or two, so a long silence means the service is gone or stuck.
+ */
+export const WATCH = Object.freeze({ PREPARING_MS: 60_000, PLAYING_MS: 120_000, ASK_MS: 5_000, CALL_MS: 30_000 });
 
 // ---- pure helpers ---------------------------------------------------------------------------------
 
@@ -146,10 +154,13 @@ export class NativeReader {
   #listeners = new Map();
   #handles = [];
   #op = Promise.resolve(); // plugin calls run in order
+  #watch = 0; // the watchdog timer: silence from the service while reading means it should be asked what it is doing
+  #watchLimits;
 
   /** @param {object} plugin  the registered Reader plugin (injected so tests can fake it) */
-  constructor(plugin) {
+  constructor(plugin, { watch = WATCH } = {}) {
     this.#plugin = plugin;
+    this.#watchLimits = { ...WATCH, ...watch };
     const on = (name, fn) => {
       try {
         const h = plugin.addListener?.(name, fn);
@@ -178,6 +189,47 @@ export class NativeReader {
     if (this.#state === s) return;
     this.#state = s;
     this.#emit('state', s);
+    if (s === STATES.PLAYING || s === STATES.PREPARING) this.#heard();
+    else this.#quiet();
+  }
+
+  /** Something arrived from the service: it is alive. Starts or restarts the silence timer while reading. */
+  #heard() {
+    clearTimeout(this.#watch);
+    this.#watch = 0;
+    if (this.#sampling || (this.#state !== STATES.PLAYING && this.#state !== STATES.PREPARING)) return;
+    const ms = this.#state === STATES.PREPARING ? this.#watchLimits.PREPARING_MS : this.#watchLimits.PLAYING_MS;
+    this.#watch = setTimeout(() => this.#checkOnService(), ms);
+  }
+  #quiet() {
+    clearTimeout(this.#watch);
+    this.#watch = 0;
+  }
+
+  /**
+   * The service has said nothing for a long time while we think it is reading. Ask it. If it agrees it is playing,
+   * carry on waiting. If it is paused, finished or gone, the screen is brought into line with it; if it does not
+   * answer, reading is ended with an error the screen can show. Never leaves "playing" showing over silence.
+   */
+  async #checkOnService() {
+    this.#watch = 0;
+    if (this.#state !== STATES.PLAYING && this.#state !== STATES.PREPARING) return;
+    let s = null;
+    try {
+      s = await withTimeout(Promise.resolve(this.#plugin.state?.()), this.#watchLimits.ASK_MS, 'The reader');
+    } catch {
+      s = null;
+    }
+    if (this.#state !== STATES.PLAYING && this.#state !== STATES.PREPARING) return;
+    if (s?.state === 'playing' && this.#loaded) {
+      if (this.#state === STATES.PREPARING) { this.#awaitingAudio = false; this.#setState(STATES.PLAYING); }
+      this.#heard();
+      return;
+    }
+    if (s?.state === 'paused' && this.#loaded) { this.#awaitingAudio = false; this.#setState(STATES.PAUSED); return; }
+    if (s?.state === 'ended') { this.#onState({ state: 'ended' }); return; }
+    // Idle, stopped, an error, or no answer at all: the service is not reading.
+    this.#onError({ code: 'stalled', index: this.#index });
   }
 
   /** Detaches the plugin listeners (tests, and if the app ever tears the reader down). */
@@ -217,7 +269,15 @@ export class NativeReader {
     const speed = Math.min(SPEED.MAX, Math.max(SPEED.MIN, Number(v) || 1));
     if (speed === this.#speed) return;
     this.#speed = speed;
-    if (this.#loaded) this.#run(() => this.#plugin.setRate({ rate: speed }));
+    // A slider dragged fast queues many calls; each one sends the latest speed, and the ones after it find nothing to do.
+    if (this.#loaded) this.#run(() => this.#sendRate());
+  }
+
+  #sentRate = null;
+  #sendRate() {
+    if (this.#sentRate === this.#speed) return undefined;
+    this.#sentRate = this.#speed;
+    return this.#plugin.setRate({ rate: this.#speed });
   }
 
   setParagraphPause(ms) {
@@ -291,6 +351,8 @@ export class NativeReader {
 
   /** Sleep timer: fades the voice out, then pauses (the phone voice stops at the end of the sentence). */
   fadeOutAndPause(ms = 3000) {
+    // Still starting up: there is nothing to fade yet, and the timer must not be lost. Pause now.
+    if (this.#state === STATES.PREPARING) return this.pause();
     if (this.#state !== STATES.PLAYING) return;
     this.#run(() => this.#plugin.fadeOutAndPause({ ms }));
   }
@@ -351,11 +413,29 @@ export class NativeReader {
 
   /** Picks up where the service is (the app came back from the background, or the lock screen moved things). */
   async resync() {
-    const s = await this.#plugin.state?.();
-    if (!s || !this.#doc) return;
+    let s = null;
+    try {
+      s = await withTimeout(Promise.resolve(this.#plugin.state?.()), this.#watchLimits.ASK_MS, 'The reader');
+    } catch {
+      return; // no answer: the silence timer decides if it matters
+    }
+    if (!s || !this.#doc || this.#sampling) return;
+    const live = this.#state === STATES.PLAYING || this.#state === STATES.PREPARING;
     if (s.state === 'playing' && this.#loaded) this.#setState(STATES.PLAYING);
-    else if (s.state === 'paused' && this.#loaded && this.#state === STATES.PLAYING) this.#setState(STATES.PAUSED);
-    if (this.#loaded && Number.isInteger(s.index) && s.index !== this.#index) this.#moveTo(s.index);
+    else if (s.state === 'paused' && this.#loaded && live) this.#setState(STATES.PAUSED);
+    else if ((s.state === 'idle' || s.state === 'stopped') && this.#loaded && !(s.count > 0)) {
+      // The service was killed and has nothing loaded: what we remember as loaded is gone. The place is kept; the next play loads again.
+      this.#loaded = false;
+      this.#awaitingAudio = false;
+      this.#setState(STATES.IDLE);
+      this.#emit('word', null);
+      return;
+    } else if (s.state === 'error' && live) {
+      this.#onError({ code: 'speech-error', index: this.#index });
+      return;
+    }
+    if (this.#loaded && Number.isInteger(s.index) && s.index !== this.#index && s.index >= 0 && s.index < (this.#doc?.sentences.length ?? 0)) this.#moveTo(s.index);
+    if (live) this.#heard();
   }
 
   // ---- internals ----
@@ -366,7 +446,8 @@ export class NativeReader {
 
   /** Serialises plugin calls; a failure is reported once and does not break the chain. */
   #run(fn) {
-    this.#op = this.#op.then(fn).catch((e) => this.#onError({ code: e?.message || 'speech-error' }));
+    // A call to the plugin that never comes back must not freeze every call after it (pause, stop, seek).
+    this.#op = this.#op.then(() => withTimeout(Promise.resolve().then(fn), this.#watchLimits.CALL_MS, 'The reader')).catch((e) => this.#onError({ code: e?.name === 'TimeoutError' ? 'stalled' : (e?.message || 'speech-error') }));
     return this.#op;
   }
 
@@ -394,7 +475,7 @@ export class NativeReader {
       sentences: this.#queue.sentences,
       start: this.#index,
       voiceId: this.#voiceId,
-      rate: this.#speed,
+      rate: (this.#sentRate = this.#speed),
       title: this.#meta.title,
       subtitle: this.#meta.subtitle,
       artworkPath: this.#meta.artworkPath,
@@ -417,6 +498,7 @@ export class NativeReader {
 
   #onSentence({ index, audible } = {}) {
     if (this.#sampling) return;
+    this.#heard();
     if (!this.#doc || !Number.isInteger(index) || index < 0 || index >= this.#doc.sentences.length) return;
     if (index !== this.#index) {
       const prev = this.#index;
@@ -431,11 +513,13 @@ export class NativeReader {
   /** The service is loading a new voice (loading: true), or its first sound has just played (loading: false). */
   #onVoice({ voiceId, loading, slow } = {}) {
     if (this.#sampling) return;
+    this.#heard();
     this.#emit('voice-status', { voiceId: String(voiceId ?? ''), loading: Boolean(loading), slow: Boolean(slow) });
   }
 
   #onWord({ index, start, end } = {}) {
     if (this.#sampling) return;
+    this.#heard();
     const s = this.#doc?.sentences[index];
     if (!s) return;
     this.#wordsSeen = true;
@@ -444,6 +528,7 @@ export class NativeReader {
   }
 
   #onState({ state } = {}) {
+    this.#heard();
     if (this.#sampling) {
       if (state === 'ended') this.#sampling = false; // 'stopped' may be the stop that came just before the sample
       return;
@@ -481,6 +566,8 @@ export class NativeReader {
       return;
     }
     this.#awaitingAudio = false;
+    // The service stopped reading when it reported the error; what it held is not to be trusted. The next play loads the queue again from here.
+    this.#loaded = false;
     this.#setState(STATES.IDLE);
     this.#emit('word', null);
     // 'not-installed' means the chosen neural voice was removed: the caller should fall back to a phone voice.

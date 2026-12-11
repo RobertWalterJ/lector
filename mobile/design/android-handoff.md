@@ -20,7 +20,7 @@ Status: spec phases 0, 1 and 2 are built. PDFs (phase 3) are not. The spec and t
 - **Full zip:** `Documents\OpenRead TTS.zip` (14 MB), everything except `node_modules`.
 - **Google Drive:** `OpenRead TTS (source).zip` (1.2 MB). Same as the full zip but without `dist/ort/*.wasm` (the 11 MB onnxruntime engine, copied from npm at build time) and `docs/samples/*.wav` (voice samples). Run `npm ci --ignore-scripts && npm run verify` to rebuild `dist/` completely.
 
-Commands (from `package.json`): `npm test` (vitest), `npm run build` (writes `dist/`), `npm run check`, `npm run smoke`, `npm run verify` (all four). Dependencies: `@mozilla/readability` 0.6.0, `onnxruntime-web` 1.22.0-dev, `phonemizer` 1.2.1; dev: esbuild, jsdom, vitest.
+Commands (from `package.json`): `npm test` (vitest), `npm run build` (writes `dist/`), `npm run check:bundle`, `npm run smoke`, `npm run verify` (the quick gate), `npm run check` (the full gate: verify plus the browser guards in `test/robust/`). Dependencies: `@mozilla/readability` 0.6.0, `onnxruntime-web` 1.22.0-dev, `phonemizer` 1.2.1; dev: esbuild, jsdom, vitest.
 
 ## 3. The goal
 

@@ -12,6 +12,8 @@
 //   await shelves.list({ collection: fav.id, state: 'reading', sort: 'author' });
 // Backup: exportData() and restore(data) are called by lib/backup.js (the optional `shelves` section).
 
+import { lazyOpen } from './idb-open.js';
+
 export const SHELVES = Object.freeze({
   DB: 'lector-shelves',
   COLLECTIONS: 'collections',
@@ -66,17 +68,10 @@ export function sortItems(items, sort = 'title') {
 
 /** IndexedDB-backed shelves. `idb` is injectable for tests. */
 export function createShelves(idb = globalThis.indexedDB, { now = () => Date.now() } = {}) {
-  let dbp = null;
-  const db = () =>
-    (dbp ??= new Promise((resolve, reject) => {
-      const req = idb.open(SHELVES.DB, 1);
-      req.onupgradeneeded = () => {
-        req.result.createObjectStore(SHELVES.COLLECTIONS, { keyPath: 'id' });
-        req.result.createObjectStore(SHELVES.ITEMS, { keyPath: 'itemKey' });
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    }));
+  const db = lazyOpen(idb, SHELVES.DB, 1, (d) => {
+    d.createObjectStore(SHELVES.COLLECTIONS, { keyPath: 'id' });
+    d.createObjectStore(SHELVES.ITEMS, { keyPath: 'itemKey' });
+  });
   const tx = async (stores, mode, fn) => {
     const d = await db();
     return new Promise((resolve, reject) => {
@@ -87,9 +82,10 @@ export function createShelves(idb = globalThis.indexedDB, { now = () => Date.now
       t.onabort = () => reject(t.error);
     });
   };
-  const allCollections = async () => ((await tx(SHELVES.COLLECTIONS, 'readonly', (s) => s.getAll())) ?? []);
-  const allItems = async () => ((await tx(SHELVES.ITEMS, 'readonly', (s) => s.getAll())) ?? []);
-  const getItem = async (itemKey) => (await tx(SHELVES.ITEMS, 'readonly', (s) => s.get(itemKey))) ?? null;
+  // Rows read back go through the same cleaners as rows written: a damaged one is mended or left out, never thrown at the screen.
+  const allCollections = async () => ((await tx(SHELVES.COLLECTIONS, 'readonly', (s) => s.getAll())) ?? []).map(cleanCollection).filter(Boolean);
+  const allItems = async () => ((await tx(SHELVES.ITEMS, 'readonly', (s) => s.getAll())) ?? []).map(cleanShelfItem).filter(Boolean);
+  const getItem = async (itemKey) => cleanShelfItem(await tx(SHELVES.ITEMS, 'readonly', (s) => s.get(itemKey)));
 
   /** Reads the item (or starts a blank one), applies `change`, and saves it. A blank, unshelved, untagged, unread item is not kept. */
   const update = async (itemKey, meta, change) => {

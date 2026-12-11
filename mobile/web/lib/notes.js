@@ -2,6 +2,8 @@
 // Bookmarks and highlights, per library item. Kept on the phone only (IndexedDB 'lector-notes').
 // An item key is the same id the history uses, so notes follow the item.
 
+import { lazyOpen } from './idb-open.js';
+
 export const NOTES = Object.freeze({ DB: 'lector-notes', STORE: 'notes' });
 
 const NO_EM_DASH = (s) => String(s ?? '').replace(/\s*—\s*/g, ', ');
@@ -14,17 +16,10 @@ const newId = () => (globalThis.crypto?.randomUUID?.() ?? `n${Date.now().toStrin
 
 /** IndexedDB-backed notes. `idb` is injectable for tests. */
 export function createNotes(idb = globalThis.indexedDB) {
-  let dbp = null;
-  const db = () =>
-    (dbp ??= new Promise((resolve, reject) => {
-      const req = idb.open(NOTES.DB, 1);
-      req.onupgradeneeded = () => {
-        const s = req.result.createObjectStore(NOTES.STORE, { keyPath: 'id' });
-        s.createIndex('itemKey', 'itemKey');
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    }));
+  const db = lazyOpen(idb, NOTES.DB, 1, (d) => {
+    const s = d.createObjectStore(NOTES.STORE, { keyPath: 'id' });
+    s.createIndex('itemKey', 'itemKey');
+  });
   const tx = async (mode, fn) => {
     const d = await db();
     return new Promise((resolve, reject) => {
@@ -35,13 +30,19 @@ export function createNotes(idb = globalThis.indexedDB) {
       t.onabort = () => reject(t.error);
     });
   };
+  /** A damaged row is mended (numbers and text the right type) or left out. */
+  const cleanNote = (r) => {
+    if (!r || typeof r !== 'object' || typeof r.id !== 'string' || typeof r.itemKey !== 'string') return null;
+    const num = (v) => (Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0);
+    return { ...r, type: r.type === 'highlight' ? 'highlight' : 'bookmark', sentence: num(r.sentence), start: num(r.start), end: num(r.end), label: String(r.label ?? ''), text: String(r.text ?? ''), note: String(r.note ?? ''), createdAt: Number.isFinite(r.createdAt) ? r.createdAt : 0 };
+  };
   const sortNotes = (a, b) => a.sentence - b.sentence || (a.start ?? 0) - (b.start ?? 0) || a.createdAt - b.createdAt;
 
   const api = {
     /** Notes for one item in reading order (bookmarks and highlights together). */
     async list(itemKey) {
       const rows = await tx('readonly', (s) => s.index('itemKey').getAll(itemKey));
-      return (Array.isArray(rows) ? rows : []).sort(sortNotes);
+      return (Array.isArray(rows) ? rows : []).map(cleanNote).filter(Boolean).sort(sortNotes);
     },
     /** @param {{sentence: number, label?: string}} p */
     async addBookmark(itemKey, { sentence, label = '' }, now = Date.now()) {

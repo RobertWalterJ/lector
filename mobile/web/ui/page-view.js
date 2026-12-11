@@ -6,12 +6,16 @@
 // the reading position and tells it where the lamp goes.
 import { h } from '../../../src/shared/dom.js';
 import { buildPageMap, hitLine, indexRects, lampSegments } from '../lib/page-map.js';
+import { withTimeout } from '../lib/timeout.js';
 
 const PAD = 12; // px around and between pages
 const DEFAULT_SIZE = { w: 612, h: 792 };
 const RENDER_AHEAD = '150% 0px'; // draw pages within 1.5 screens above and below
 const MAX_DPR = 3;
 const DOUBLE_TAP_MS = 260;
+const OPEN_LIMIT_MS = 30_000; // loading the file into the page renderer
+const RENDER_LIMIT_MS = 25_000; // one page: a page that has not drawn by now means the renderer is stuck
+const FAILS_TO_RESTART = 3; // pages in a row that would not draw (not cancelled) mean the renderer died
 
 /**
  * @param {{onTap: (blockIndex: number, offset: number) => void, onBlank: () => void, onAway: (away: boolean) => void,
@@ -42,6 +46,9 @@ export function createPageView(cb) {
   let programmaticUntil = 0;
   let fade = 0;
   let token = 0;
+  let source = null; // the bytes the renderer was opened with, kept so a dead renderer can be started again
+  let fails = 0;
+  let recovering = false;
   const reduce = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   const loadRenderer = cb.loadRenderer ?? (() => { const url = './pdf-pages.js'; return import(/* @vite-ignore */ url); });
 
@@ -66,27 +73,83 @@ export function createPageView(cb) {
 
   // ---- drawing ------------------------------------------------------------------------------
   function pump() {
-    while (busy < 2 && queue.length) {
+    while (busy < 2 && queue.length && !recovering) {
       const n = queue.shift();
       const f = frames[n - 1];
       if (!f || !wanted.has(n) || (f.drawnAt === pageW && !f.job)) continue;
       busy++;
       const t = token;
-      const job = pdf.render(n, f.canvas, pageW, dpr());
+      let over = false;
+      let job;
+      try {
+        job = pdf.render(n, f.canvas, pageW, dpr());
+      } catch {
+        busy--;
+        noteFail(t);
+        continue;
+      }
       f.job = job;
       f.pending = pageW;
+      // One page that never answers must not hold a slot for ever: after RENDER_LIMIT_MS it is given up, and
+      // the renderer is started again.
+      const guard = setTimeout(() => {
+        if (over) return;
+        over = true;
+        try { job.cancel(); } catch { /* stuck already */ }
+        busy--;
+        if (f.job === job) f.job = null;
+        if (t === token) { fails = FAILS_TO_RESTART; noteFail(t, true); }
+      }, RENDER_LIMIT_MS);
       job.promise
         .then(() => {
-          if (t !== token || f.job !== job) return;
+          if (over || t !== token || f.job !== job) return;
+          fails = 0;
           f.drawnAt = f.pending;
           f.el.classList.add('is-drawn');
         })
-        .catch(() => { /* cancelled, or this page would not draw: it stays an empty frame */ })
+        .catch((e) => { if (!over && !cancelled(e)) noteFail(t); /* cancelled, or this page would not draw: it stays an empty frame */ })
         .finally(() => {
+          clearTimeout(guard);
+          if (over) return;
+          over = true;
           busy--;
           if (f.job === job) f.job = null;
           if (t === token) pump();
         });
+    }
+  }
+  const cancelled = (e) => /cancel/i.test(`${e?.name ?? ''} ${e?.message ?? ''}`);
+  function noteFail(t, force = false) {
+    if (t !== token) return;
+    if (!force) fails++;
+    if (fails >= FAILS_TO_RESTART) recover();
+  }
+  /** The renderer stopped answering (its worker died or hung): open the same file again and redraw the pages in view. */
+  async function recover() {
+    if (recovering || !source || !pdf) return;
+    recovering = true;
+    fails = 0;
+    const t = token;
+    try {
+      const mod = await loadRenderer();
+      const fresh = await withTimeout(mod.loadPdf(source), OPEN_LIMIT_MS, 'The page renderer', (late) => late.destroy().catch(() => {}));
+      if (t !== token) { fresh.destroy().catch(() => {}); return; }
+      const old = pdf;
+      pdf = fresh;
+      old?.destroy().catch(() => {});
+      queue = [];
+      busy = 0;
+      for (const f of frames) {
+        try { f.job?.cancel(); } catch { /* gone */ }
+        f.job = null;
+        if (f.drawnAt) { f.canvas.width = 0; f.canvas.height = 0; f.drawnAt = 0; f.el.classList.remove('is-drawn'); }
+      }
+      recovering = false;
+      for (const n of [...wanted]) draw(n, true);
+    } catch {
+      /* the pages stay as empty frames; scrolling again tries once more */
+    } finally {
+      recovering = false;
     }
   }
   function draw(n, force = false) {
@@ -272,6 +335,8 @@ export function createPageView(cb) {
     lampEls = [];
     const old = pdf;
     pdf = null;
+    source = null;
+    recovering = false;
     old?.destroy().catch(() => {});
   }
 
@@ -289,12 +354,16 @@ export function createPageView(cb) {
       sizes = Array.isArray(pageSizes) ? pageSizes.map((s) => (s?.w > 0 && s?.h > 0 ? s : null)) : [];
       zoom = 1;
       column.classList.remove('is-zoomed');
-      const mod = await loadRenderer();
-      const loaded = await mod.loadPdf(bytes);
+      source = bytes;
+      fails = 0;
+      recovering = false;
+      // The renderer loads in its own worker. A file it cannot start on ends here, so the reader shows the text instead.
+      const mod = await withTimeout(loadRenderer(), OPEN_LIMIT_MS, 'The page renderer');
+      const loaded = await withTimeout(mod.loadPdf(bytes), OPEN_LIMIT_MS, 'The page renderer', (late) => late.destroy().catch(() => {}));
       if (t !== token) { loaded.destroy().catch(() => {}); return; }
       pdf = loaded;
       // Page shapes the parser did not give: the first page stands in for the rest until each is drawn.
-      if (!sizes.some(Boolean)) sizes = [await loaded.size(1)];
+      if (!sizes.some(Boolean)) sizes = [await withTimeout(loaded.size(1), OPEN_LIMIT_MS, 'The first page')];
       frames = Array.from({ length: loaded.numPages }, (_, i) => {
         const n = i + 1;
         const canvas = h('canvas', { class: 'pg-canvas', attrs: { 'aria-hidden': 'true' } });

@@ -20,6 +20,16 @@ export function closeTop() {
   return true;
 }
 
+/**
+ * What is locked while sheets are up: the screens behind them, and every sheet but the top one. A sheet
+ * that is still being pulled up by a finger (manual, not settled) locks nothing yet.
+ */
+function syncLocks() {
+  const lastLocked = stack.reduce((at, api, i) => (api.locked ? i : at), -1);
+  for (const el of document.querySelectorAll('#app > .screen')) el.toggleAttribute('inert', lastLocked >= 0);
+  stack.forEach((api, i) => api.layerEl?.toggleAttribute('inert', i < lastLocked));
+}
+
 const SPRING = 'cubic-bezier(.22, 1, .36, 1)'; // quick start, long soft landing
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -55,8 +65,10 @@ export function openSheet({ title, small = false, build, onClose, interactive = 
     closed = true;
     const i = stack.indexOf(api);
     if (i >= 0) stack.splice(i, 1);
-    if (!stack.length) for (const el of document.querySelectorAll('#app > .screen')) el.removeAttribute('inert');
-    onClose?.();
+    api.locked = false;
+    syncLocks();
+    // A caller's cleanup that throws must not stop the layer from being taken down: it would stay over the page.
+    try { onClose?.(); } catch (e) { console.warn('[lector] a sheet\'s close handler failed', e); }
     return true;
   };
   const remove = () => {
@@ -69,9 +81,13 @@ export function openSheet({ title, small = false, build, onClose, interactive = 
   };
   // Everything behind a sheet is inert for assistive technology and keyboard focus.
   const lock = () => {
-    if (!closed) for (const el of document.querySelectorAll('#app > .screen')) el.setAttribute('inert', '');
+    if (closed) return;
+    api.locked = true;
+    syncLocks();
   };
   const api = {
+    locked: false,
+    layerEl: layer,
     body,
     sheet,
     /** A quiet line under the title (empty text hides it). */

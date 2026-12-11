@@ -69,6 +69,12 @@ import { haptic } from './ui/controls.js';
 import { pageChanged, skipsIn } from './lib/sound-cues.js';
 import { skipLabel, skipTarget } from './lib/skip.js';
 import { sound } from './lib/sound.js';
+import { installFaultHandlers } from './lib/faults.js';
+import { withTimeout } from './lib/timeout.js';
+import { clearJournal, replayJournal, writeJournal } from './lib/position-journal.js';
+
+// An error nobody caught gets one plain toast and the app carries on (lib/faults.js).
+installFaultHandlers({ onFault: () => toast('Something went wrong, but Lector carried on.') });
 
 const ShareIn = registerPlugin('ShareIn');
 const FileIn = registerPlugin('FileIn'); // native only: a file shared from another app
@@ -145,6 +151,11 @@ let currentItem = null; // {title, source, kind, url, notes, cover}
 let currentVoice = '';
 let finished = false;
 let openToken = 0;
+let recentPending = 0; // the token of a recent item that is still being opened (0 when none)
+// A newer open ends the PDF parse an older one has running (its worker is killed), instead of letting it finish unseen.
+let openAbort = null;
+const newOpenSignal = () => { openAbort?.abort(); openAbort = new AbortController(); return openAbort.signal; };
+const abortOpen = () => { openAbort?.abort(); openAbort = null; };
 let retryFn = null;
 let academic = false;
 let keepAlive = false; // reading continues behind the Library (mini player)
@@ -483,6 +494,7 @@ function showHome() {
     controller.stop();
     clearSleep();
     openToken++;
+    abortOpen();
   }
   retryFn = null;
   reader.setStatus(null);
@@ -524,7 +536,7 @@ function paintMini() {
 }
 
 // ---- reading ----------------------------------------------------------------------------------
-async function startReading({ id, kind, url = '', title, source, blocks, notes: docNotes = null, position = 0, autoplay = true, cover = '', origin = '', academic: wantAcademic, pdf = null, view, author = '', book = null, opened = null, token = ++openToken }) {
+async function startReadingCore({ id, kind, url = '', title, source, blocks, notes: docNotes = null, position = 0, autoplay = true, cover = '', origin = '', academic: wantAcademic, pdf = null, view, author = '', book = null, opened = null, token = ++openToken }) {
   const doc = buildDocument(blocks, { title, source });
   if (!doc.sentences.length) return showError('no-text', null, token);
   const startAt = position >= doc.sentences.length - 1 ? 0 : position;
@@ -591,11 +603,25 @@ async function startReading({ id, kind, url = '', title, source, blocks, notes: 
 }
 
 /**
+ * Starts reading, and whatever goes wrong ends on a screen that works: a plain sentence and a way back, never a blank or
+ * half-built reader. `token` names this open; a newer open makes it step aside quietly.
+ */
+async function startReading(o) {
+  const token = o.token ?? ++openToken;
+  try {
+    return await startReadingCore({ ...o, token });
+  } catch (e) {
+    console.warn('[lector] could not start reading', e);
+    showError('unreadable', null, token);
+  }
+}
+
+/**
  * A saved PDF read by an older version of the reading engine is read again from its kept bytes, so
  * a better reading reaches documents already in the Library. The place is kept by finding the same
  * sentence in the new reading. Returns the updated item, or null to carry on with the saved one.
  */
-async function rereadStalePdf(id, item, { fromStart = false } = {}) {
+async function rereadStalePdf(id, item, { fromStart = false, token = openToken } = {}) {
   const meta = item.pdf;
   if (item.kind !== 'document' || !meta?.key || meta.layout === LAYOUT_VERSION) return null;
   const bytes = await fileStore.get(meta.key).catch(() => null);
@@ -608,10 +634,12 @@ async function rereadStalePdf(id, item, { fromStart = false } = {}) {
     reader.setStatus({ kind: 'loading', title: 'Reading this PDF again with the improved reader…' });
     reader.setNotice('');
     showView('reader');
-    d = await openFileBytes(bytes, { name: `${item.title || 'document'}.pdf`, mime: 'application/pdf' });
+    watchOpen(token);
+    d = await openFileBytes(bytes, { name: `${item.title || 'document'}.pdf`, mime: 'application/pdf', onProgress: () => watchOpen(token), signal: newOpenSignal() });
   } catch {
     return null;
   }
+  if (token !== openToken) return null; // another open took over while this one was reading
   if (d?.kind !== 'pdf' || !d.blocks?.length) return null;
   d.layoutVersion = LAYOUT_VERSION;
   docCache.put(meta.key, d).catch(() => {});
@@ -629,11 +657,30 @@ async function rereadStalePdf(id, item, { fromStart = false } = {}) {
 
 async function openRecent(id, { fromStart = false } = {}) {
   // The item that is already open (reading behind the Library) just comes back.
-  if (id === currentId && controller.doc && !fromStart) return showReader();
+  // Not while another recent item is still on its way in: A then B (B being what was open before A) must end on B.
+  if (id === currentId && controller.doc && !fromStart && recentPending !== openToken) return showReader();
+  // Every open takes a number first. Two quick taps (A, then B) are settled by it: only the newest goes on.
+  const token = ++openToken;
+  recentPending = token;
+  abortOpen();
+  try {
+    return await openRecentCore(id, { fromStart, token });
+  } finally {
+    if (recentPending === token) recentPending = 0;
+  }
+}
+
+async function openRecentCore(id, { fromStart, token }) {
   let item = await history.get(id).catch(() => null);
-  if (!item || !item.blocks) return refreshLibrary();
-  item = (await rereadStalePdf(id, item, { fromStart })) ?? item;
-  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: fromStart ? 0 : (item.position ?? 0), cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined, pdf: item.pdf ?? null, view: item.view, author: item.author ?? '', book: item.book ?? null });
+  if (token !== openToken) return;
+  if (!item) return refreshLibrary(); // gone (removed elsewhere, or aged out)
+  if (!Array.isArray(item.blocks) || !item.blocks.length) {
+    toast("Lector couldn't open that item. It may be damaged. You can remove it from the library.");
+    return refreshLibrary();
+  }
+  item = (await rereadStalePdf(id, item, { fromStart, token })) ?? item;
+  if (token !== openToken) return;
+  startReading({ id, kind: item.kind, url: item.url, title: item.title, source: item.kind === 'text' ? '' : item.source, blocks: item.blocks, notes: item.notes, position: fromStart ? 0 : (item.position ?? 0), cover: item.cover, origin: item.origin, academic: typeof item.academic === 'boolean' ? item.academic : undefined, pdf: item.pdf ?? null, view: item.view, author: item.author ?? '', book: item.book ?? null, token });
   history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin, pdf: item.pdf, author: item.author, book: item.book }).then(() => syncShortcuts()).catch(() => {});
 }
 
@@ -652,6 +699,7 @@ const ERRORS = {
   'no-words': ["Lector couldn't find any words in those pages.", false],
   unreadable: ["Lector couldn't open that file. It may be damaged.", false],
   password: ["This PDF is password-protected, so Lector can't open it.", false],
+  slow: ['That is taking too long, so Lector stopped. Try again, or open a smaller file.', true],
 };
 const DOC_ERROR_KEY = { 'too-big': 'doc-too-big', 'no-text': 'doc-empty' };
 function showError(code, detail, token) {
@@ -660,8 +708,20 @@ function showError(code, detail, token) {
   surface.clear();
   keepAlive = false;
   const [message, retry] = code === 'http' ? [`That page didn't open (error ${detail || 'unknown'}).`, true] : ERRORS[code] ?? ['Something went wrong opening that page.', true];
-  reader.setStatus({ kind: 'error', message, retry });
+  // "Try again" only when there is something to try again with (a page address); a file is opened again from the Add sheet.
+  reader.setStatus({ kind: 'error', message, retry: Boolean(retry && retryFn) });
   showView('reader');
+}
+
+// ---- a ceiling on every open ------------------------------------------------------------------------
+// An open that goes quiet (no progress for this long) ends in a plain sentence. Progress re-arms it.
+const OPEN_QUIET_MS = 90_000;
+let openWatch = 0;
+function watchOpen(token) {
+  clearTimeout(openWatch);
+  openWatch = setTimeout(() => {
+    if (token === openToken && reader.loading) showError('slow', null, token);
+  }, OPEN_QUIET_MS);
 }
 
 /** A Play Books share read anyway: the quote itself, never the store page behind the link. */
@@ -680,6 +740,7 @@ async function openShared(input) {
     return startReading({ kind: 'text', title: r.title, source: '', blocks });
   }
   const token = ++openToken;
+  abortOpen();
   const site = hostOf(r.url);
   retryFn = () => openShared(input);
   controller.stop();
@@ -688,6 +749,7 @@ async function openShared(input) {
   reader.setHeader(site, r.title);
   reader.setStatus({ kind: 'loading', site });
   showView('reader');
+  watchOpen(token);
   try {
     const a = await fetchArticle(r.url, CapacitorHttp);
     if (token !== openToken) return;
@@ -732,6 +794,8 @@ async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', t
   reader.setStatus({ kind: 'loading', title: /\.pdf$/i.test(name) || /pdf/i.test(mime) ? 'Opening the PDF…' : 'Opening the document…' });
   reader.setNotice('');
   showView('reader');
+  watchOpen(token);
+  const signal = newOpenSignal();
   let last = 0;
   try {
     let key = null;
@@ -751,10 +815,12 @@ async function openDocumentBytes({ bytes, name, mime, cover = '', origin = '', t
       d = await openFileBytes(bytes, {
         name,
         mime,
+        signal,
         onProgress: (page, total) => {
           const now = Date.now();
           if (token !== openToken || (page < total && now - last < 400)) return;
           last = now;
+          watchOpen(token);
           reader.setLoadingTitle(`Reading page ${page} of ${total}…`);
         },
       });
@@ -896,12 +962,14 @@ async function openBookBytes({ bytes, name, mime, cover = '', origin = '', token
   reader.setStatus({ kind: 'loading', title: 'Opening the book…' });
   reader.setNotice('');
   showView('reader');
+  watchOpen(token);
   let last = 0;
   try {
     let p = await prepareBook(bytes, name, mime, (done, total) => {
       const now = Date.now();
       if (token !== openToken || (done < total && now - last < 400)) return;
       last = now;
+      watchOpen(token);
       reader.setLoadingTitle(`Reading chapter ${Math.min(done + 1, total)} of ${total}…`);
     });
     if (token !== openToken) { p.opened.destroy?.(); return; }
@@ -939,10 +1007,10 @@ async function openBookPages() {
       const bytes = await fileStore.get(meta.key).catch(() => null);
       if (!bytes) return false;
       const lib = await loadBookLib();
-      bookOpened = await lib.openBook(bytes, { name: `book.${meta.format === 'mobi' ? 'mobi' : meta.format}` });
+      bookOpened = await withTimeout(lib.openBook(bytes, { name: `book.${meta.format === 'mobi' ? 'mobi' : meta.format}` }), 30_000, 'The book', (late) => { try { late?.destroy?.(); } catch { /* gone */ } });
     }
     const p = shownPrefs();
-    await reader.book.open({ opened: bookOpened, doc, sectionOf: meta.sectionOf, prefs: p, night: p.background === 'night', lamp: getComputedStyle(reader.el).getPropertyValue('--lamp').trim() || undefined });
+    await withTimeout(reader.book.open({ opened: bookOpened, doc, sectionOf: meta.sectionOf, prefs: p, night: p.background === 'night', lamp: getComputedStyle(reader.el).getPropertyValue('--lamp').trim() || undefined }), 30_000, 'The book pages');
   } catch {
     reader.book.close();
     return false;
@@ -1503,7 +1571,10 @@ function flushPosition() {
   saveTimer = 0;
   if (!currentId || !lastDetail || !lastDetail.total) return;
   lastSaved = Date.now();
-  history.setPosition(currentId, lastDetail.index, lastDetail.total).catch(() => {});
+  const { index, total } = lastDetail;
+  const id = currentId;
+  writeJournal(id, index, total); // the place is on disk at once, whatever happens to the Library write
+  history.setPosition(id, index, total).then(() => clearJournal(id, index)).catch(() => {});
 }
 function savePositionSoon() {
   if (saveTimer) return;
@@ -1513,6 +1584,7 @@ function savePositionSoon() {
 
 controller.on('position', (d) => {
   lastDetail = d;
+  if (currentId && d.total) writeJournal(currentId, d.index, d.total);
   finished = false;
   paintTransport();
   paintPosition(d);
@@ -1595,6 +1667,8 @@ controller.on('error', ({ code }) => {
   }
   if (code === 'synthesis-failed') return toast("The voice couldn't read that sentence. Try another voice.");
   if (code === 'focus') return toast('Another app is playing sound. Tap play to carry on.');
+  if (code === 'empty') return toast('There is nothing to read here.');
+  if (code === 'stalled') return toast('The voice stopped answering. Tap play to start it again.');
   toast(code === 'voice-unavailable' ? 'No voice is available. Install one in Android Settings, then come back.' : "Couldn't read aloud just now. Try again.");
 });
 
@@ -1694,6 +1768,7 @@ async function openPages() {
   try {
     await reader.pages.open({ bytes, doc, pageSizes: meta.pageSizes });
   } catch {
+    reader.pages.close(); // a half-open page view would otherwise count as open
     return false;
   }
   if (token !== openToken || id !== currentId) {
@@ -2120,6 +2195,7 @@ async function removeItems(ids, { leave = false } = {}) {
     currentId = null;
     if (leave || view === 'reader') {
       openToken++;
+      abortOpen();
       showView('library');
     }
   }
@@ -2308,8 +2384,23 @@ function goBack() {
     return showHome();
   }
   if (library.handleBack()) return;
-  App.exitApp();
+  quiet(() => App.exitApp()); // a browser preview has no app to close
 }
+
+/**
+ * Escape (a keyboard on a tablet or in a browser) does what Back does for the top layer: a menu, a sheet, the open
+ * player panel, then Settings. It never leaves the reader or closes the app. Sheets and menus that have focus
+ * handle their own Escape first; this catches the case where focus is somewhere else.
+ */
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+  if (closePopover() || closeTop() || (view === 'reader' && reader.collapsePanel({ restoreFocus: true }))) {
+    e.preventDefault();
+  } else if (view === 'settings') {
+    e.preventDefault();
+    closeSettings();
+  }
+});
 
 if (native) {
   quiet(() => ShareIn.addListener('shared', takeShared));
@@ -2323,7 +2414,9 @@ document.addEventListener('visibilitychange', syncScreen);
 window.addEventListener('pagehide', flushPosition);
 
 showView('library');
+// A place that was journalled but never reached the Library (the app was killed in between) is finished first.
 refreshLibrary();
+replayJournal(history).then((replayed) => replayed && refreshLibrary()).catch(() => {});
 // Files whose library item has gone (aged out, or removed in another session) are let go at start-up.
 quiet(async () => fileStore.keepOnly((await history.list()).flatMap((i) => [i.pdf?.key, i.book?.key]).filter(Boolean)));
 takeShared();

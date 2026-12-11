@@ -7,7 +7,9 @@
 //           item.cover = await pdfCoverDataUrl(bytes, loadPdf);
 // Both return '' when no cover can be made; a missing cover is never an error.
 
-export const COVER = Object.freeze({ MAX: 300, QUALITY: 0.8, MAX_DATA_URL: 120_000 });
+import { withTimeout } from './timeout.js';
+
+export const COVER = Object.freeze({ MAX: 300, QUALITY: 0.8, MAX_DATA_URL: 120_000, PDF_LIMIT_MS: 20_000 });
 
 /** Scales (w, h) down so the longer side is at most `max`; never scales up. */
 export function fitSize(w, h, max = COVER.MAX) {
@@ -64,13 +66,20 @@ export async function blobToCoverDataUrl(blob, { max = COVER.MAX, quality = COVE
 export async function pdfCoverDataUrl(bytes, loadPdf, { max = COVER.MAX, quality = COVER.QUALITY, canvas = makeCanvas } = {}) {
   let pdf;
   try {
-    pdf = await loadPdf(bytes);
+    // A cover is a courtesy: a renderer that does not answer within the limit means no cover, never a stuck screen.
+    pdf = await withTimeout(loadPdf(bytes), COVER.PDF_LIMIT_MS, 'The cover', (late) => late?.destroy?.().catch?.(() => {}));
     const c = canvas(1, 1);
-    await pdf.render(1, c, max, 1).promise; // width = max css px at 1x; PDF.js sets the canvas size
+    const job = pdf.render(1, c, max, 1); // width = max css px at 1x; PDF.js sets the canvas size
+    try {
+      await withTimeout(job.promise, COVER.PDF_LIMIT_MS, 'The cover');
+    } catch (e) {
+      try { job.cancel?.(); } catch { /* stuck already */ }
+      throw e;
+    }
     return toJpeg(c, c.width, c.height, { max, quality, canvas });
   } catch {
     return '';
   } finally {
-    try { await pdf?.destroy(); } catch { /* nothing to free */ }
+    try { await withTimeout(Promise.resolve(pdf?.destroy()), 5000, 'The renderer'); } catch { /* nothing to free */ }
   }
 }

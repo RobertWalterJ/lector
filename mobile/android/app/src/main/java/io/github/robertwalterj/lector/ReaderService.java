@@ -180,6 +180,10 @@ public class ReaderService extends Service {
     private int lastWordStart; // start of the last word reached in the current sentence
     private boolean sysPauseAfterSentence;
     private String appliedVoice = "";
+    /** When the phone's own engine last called back (start, word or done); a long silence means the engine has died. */
+    private long lastSysEvent;
+    /** Times the audio output broke under the current run and the run was started again; reset by the next play. */
+    private int audioRetries;
 
     // =========================================================================================
     // Service lifecycle
@@ -280,6 +284,8 @@ public class ReaderService extends Service {
             // Quiet: the caller asked for this, so no state event (it would look like a pause).
             state = texts.isEmpty() ? "idle" : "paused";
             vState = state;
+            vIndex = index;
+            vCount = texts.size(); // an empty queue must not keep the count of the one before it
             publishSession();
             if (!texts.isEmpty()) emitSentence(index, false);
             markVoiceReady();
@@ -289,9 +295,14 @@ public class ReaderService extends Service {
 
     void play() {
         main.post(() -> {
-            if (texts.isEmpty()) return;
             if ("playing".equals(state)) return;
+            if (texts.isEmpty()) {
+                // Nothing loaded (the service was restarted, or the document had nothing to say): say so instead of staying silent.
+                emitError("empty");
+                return;
+            }
             main.removeCallbacks(endHold);
+            audioRetries = 0;
             if (!requestFocus()) {
                 emitError("focus");
                 return;
@@ -318,7 +329,12 @@ public class ReaderService extends Service {
     }
 
     void pause() {
-        main.post(() -> pauseNow(false));
+        main.post(() -> {
+            // A pause the listener asked for is final: a later audio-focus gain must not start the voice again.
+            resumeOnGain = false;
+            if ("paused".equals(state)) abandonFocus(); // paused by a call or another app: let go of the focus we still hold
+            pauseNow(false);
+        });
     }
 
     void seek(int to) {
@@ -656,13 +672,20 @@ public class ReaderService extends Service {
 
     private void emitError(String code) {
         markVoiceReady();
+        main.removeCallbacks(systemRateRestart);
+        main.removeCallbacks(neuralRateRestart);
         killRun();
         stopSystem();
+        fading = false;
+        sysPauseAfterSentence = false;
+        resumeOnGain = false;
         setState("error");
         emitRaw("error", new JSObject().put("code", code).put("index", index));
         releaseWake();
         unregisterNoisy();
+        abandonFocus();
         publishSession();
+        leaveForeground(false); // the notification stays (paused) so it can be tapped, but the service is not held up
     }
 
     private void emitRaw(String name, JSObject data) {
@@ -674,6 +697,8 @@ public class ReaderService extends Service {
         markVoiceReady();
         killRun();
         stopSystem();
+        fading = false; // a sleep-timer fade that was running when the text ended does not carry into the next reading
+        sysPauseAfterSentence = false;
         setState("ended");
         unregisterNoisy();
         abandonFocus();
@@ -886,6 +911,7 @@ public class ReaderService extends Service {
          */
         private Synth.Pcm await(Future<Synth.Pcm> f) throws Exception {
             long starvedSince = 0;
+            final long waitStart = System.currentTimeMillis();
             while (true) {
                 try {
                     Synth.Pcm r = f.get(100, TimeUnit.MILLISECONDS);
@@ -893,6 +919,11 @@ public class ReaderService extends Service {
                     return r;
                 } catch (TimeoutException e) {
                     if (dead) throw new InterruptedException();
+                    // A voice that never answers (a hung engine) must not leave "playing" over silence: give up and report it.
+                    if (ReaderGuards.chunkExpired(System.currentTimeMillis() - waitStart, track == null)) {
+                        f.cancel(true);
+                        throw new java.io.IOException("synthesis-timeout");
+                    }
                     starvedSince = starved() ? (starvedSince != 0 ? starvedSince : System.currentTimeMillis()) : 0;
                 }
             }
@@ -929,7 +960,14 @@ public class ReaderService extends Service {
                 Piece p;
                 while (!dead && (p = queue.poll()) != null) {
                     topUp(synth, p.sentence); // keep the next chunks being made while this one is waited for and played
-                    Synth.Pcm pcm = await(p.pcm);
+                    Synth.Pcm pcm;
+                    try {
+                        pcm = await(p.pcm);
+                    } catch (java.util.concurrent.ExecutionException ee) {
+                        // The engine has no sound for this text (a line of symbols): play it as silence and read on.
+                        if (!ReaderGuards.isNoAudio(ee)) throw ee;
+                        pcm = new Synth.Pcm(new short[0], synth.sampleRate(voice));
+                    }
                     if (dead) break;
                     if (t == null) {
                         sampleRate = pcm.sampleRate;
@@ -978,14 +1016,26 @@ public class ReaderService extends Service {
                 if (!dead) writerDone = true;
             } catch (InterruptedException e) {
                 // killed
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Throwable, not Exception: an engine that runs out of memory or fails to link must end the reading
+                // with an error, not kill this thread and leave "playing" over silence.
                 if (!dead) {
                     Throwable c = e.getCause() != null ? e.getCause() : e;
-                    failure = c.getMessage() != null && c.getMessage().contains("not-installed") ? "not-installed" : "synthesis-failed";
+                    failure = c.getMessage() != null && c.getMessage().contains("not-installed") ? "not-installed"
+                        : ReaderGuards.isAudioFailure(e) ? "audio-failed" : "synthesis-failed";
                     writerDone = true;
                     final int g = myGen;
+                    final NeuralRun self = this;
                     main.post(() -> {
-                        if (g == gen && failure != null) emitError(failure);
+                        if (g != gen || failure == null) return;
+                        // The audio output broke (the audio server restarted, a route changed): start the run again, twice at most.
+                        if ("audio-failed".equals(failure) && audioRetries < 2 && "playing".equals(state) && run == self) {
+                            audioRetries++;
+                            killRun();
+                            startBackend(index, 0);
+                            return;
+                        }
+                        emitError(failure);
                     });
                 }
             } finally {
@@ -1003,6 +1053,10 @@ public class ReaderService extends Service {
                 int chunk = Math.min(len - off, 4096);
                 int wrote = t.write(data, off, chunk);
                 if (wrote < 0) throw new IllegalStateException("audio-write-" + wrote);
+                if (wrote == 0) {
+                    // The track took nothing (it is not running yet, or is full): wait a moment, not spin.
+                    try { Thread.sleep(5); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); return; }
+                }
                 off += wrote;
                 framesWritten += wrote;
             }
@@ -1155,9 +1209,29 @@ public class ReaderService extends Service {
             tts.stop();
             sysQueued = from;
             lastWordStart = offset;
+            lastSysEvent = System.currentTimeMillis();
             topUpSystem(offset);
+            main.removeCallbacks(sysWatch);
+            main.postDelayed(sysWatch, SYS_WATCH_MS);
         });
     }
+
+    /** How often the phone engine is checked for life while it should be speaking. */
+    private static final long SYS_WATCH_MS = 5000;
+    /** An engine that stops calling back is treated as dead (see ReaderGuards.systemSilenceLimitMs). */
+    private final Runnable sysWatch = new Runnable() {
+        @Override
+        public void run() {
+            if (!"playing".equals(state) || Synth.isNeural(voiceId)) return;
+            String now = index >= 0 && index < texts.size() ? texts.get(index) : "";
+            long limit = ReaderGuards.systemSilenceLimitMs(Math.min(now.length(), 3500), rate);
+            if (System.currentTimeMillis() - lastSysEvent > limit) {
+                emitError("speech-error");
+                return;
+            }
+            main.postDelayed(this, SYS_WATCH_MS);
+        }
+    };
 
     private void applySystemVoice() {
         if (voiceId.equals(appliedVoice)) return;
@@ -1200,7 +1274,12 @@ public class ReaderService extends Service {
                 boolean last = end >= text.length();
                 Bundle params = new Bundle();
                 params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, ducked ? 0.3f : 1f);
-                tts.speak(text.substring(offset, end), TextToSpeech.QUEUE_ADD, params, gen + ":" + i + ":" + offset + ":" + (last ? 1 : 0));
+                int queued = tts.speak(text.substring(offset, end), TextToSpeech.QUEUE_ADD, params, gen + ":" + i + ":" + offset + ":" + (last ? 1 : 0));
+                if (queued == TextToSpeech.ERROR) {
+                    // The engine refused the text (it is gone, or crashed): without this, nothing would ever call back.
+                    emitError("speech-error");
+                    return;
+                }
                 offset = end;
             }
             int pauseMs = i < pauses.size() && pauses.get(i) >= 0 ? pauses.get(i) : 0;
@@ -1213,6 +1292,7 @@ public class ReaderService extends Service {
     }
 
     private void stopSystem() {
+        main.removeCallbacks(sysWatch);
         if (tts != null && ttsReady) {
             try { tts.stop(); } catch (RuntimeException ignored) { /* engine gone */ }
         }
@@ -1235,6 +1315,7 @@ public class ReaderService extends Service {
         if (p == null) return;
         main.post(() -> {
             if (p[0] != gen || !"playing".equals(state)) return;
+            lastSysEvent = System.currentTimeMillis();
             markVoiceReady(); // the first sound of a new voice (or speed) has started
             if (p[1] != index || p[2] == 0) {
                 lastWordStart = p[2];
@@ -1250,6 +1331,7 @@ public class ReaderService extends Service {
         if (p == null) return;
         main.post(() -> {
             if (p[0] != gen || !"playing".equals(state)) return;
+            lastSysEvent = System.currentTimeMillis();
             lastWordStart = p[2] + start;
             emitRaw("word", new JSObject().put("index", p[1]).put("start", p[2] + start).put("end", p[2] + end));
         });
@@ -1259,7 +1341,9 @@ public class ReaderService extends Service {
         int[] p = parseId(id);
         if (p == null) return;
         main.post(() -> {
-            if (p[0] != gen || !"playing".equals(state) || p[3] != 1) return;
+            if (p[0] != gen || !"playing".equals(state)) return;
+            lastSysEvent = System.currentTimeMillis();
+            if (p[3] != 1) return;
             if (p[1] >= texts.size() - 1) {
                 finished();
             } else if (sysPauseAfterSentence) {

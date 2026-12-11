@@ -3,6 +3,8 @@
 // once. Stores whatever openFileBytes returns (structured-clone safe), keyed by a SHA-256 of the
 // file's bytes. Capped at about 150 MB; the least recently used goes first. Never leaves the phone.
 
+import { lazyOpen } from './idb-open.js';
+
 export const DOC_CACHE = Object.freeze({ DB: 'lector-docs', STORE: 'docs', MAX_BYTES: 150 * 1024 * 1024 });
 
 /** Rough size in bytes of a structured-clone value (strings count as two bytes a character). */
@@ -22,20 +24,19 @@ export function sizeOf(value) {
   return walk(value);
 }
 
+/** True for something that can be opened as a document: a list of blocks that each carry text. */
+export function validDoc(d) {
+  return Boolean(d) && typeof d === 'object'
+    && Array.isArray(d.blocks) && d.blocks.length > 0 && d.blocks.every((b) => b && typeof b === 'object' && typeof b.text === 'string');
+}
+
 /**
  * IndexedDB-backed cache. `idb` is injectable for tests.
  * @param {IDBFactory} [idb]
  * @param {{maxBytes?: number}} [opts]
  */
 export function createDocCache(idb = globalThis.indexedDB, { maxBytes = DOC_CACHE.MAX_BYTES } = {}) {
-  let dbp = null;
-  const db = () =>
-    (dbp ??= new Promise((resolve, reject) => {
-      const req = idb.open(DOC_CACHE.DB, 1);
-      req.onupgradeneeded = () => req.result.createObjectStore(DOC_CACHE.STORE, { keyPath: 'key' });
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    }));
+  const db = lazyOpen(idb, DOC_CACHE.DB, 1, (d) => d.createObjectStore(DOC_CACHE.STORE, { keyPath: 'key' }));
   const tx = async (mode, fn) => {
     const d = await db();
     return new Promise((resolve, reject) => {
@@ -46,9 +47,12 @@ export function createDocCache(idb = globalThis.indexedDB, { maxBytes = DOC_CACH
       t.onabort = () => reject(t.error);
     });
   };
+  // Rows read back are checked: a damaged one (no size, no time) is mended so the size sums stay numbers.
   const all = async () => {
     const rows = await tx('readonly', (s) => s.getAll());
-    return Array.isArray(rows) ? rows : [];
+    return (Array.isArray(rows) ? rows : [])
+      .filter((r) => r && typeof r === 'object' && typeof r.key === 'string')
+      .map((r) => ({ ...r, size: Number.isFinite(r.size) && r.size >= 0 ? r.size : 0, lastUsed: Number.isFinite(r.lastUsed) ? r.lastUsed : 0 }));
   };
 
   async function evict(keep) {
@@ -76,6 +80,11 @@ export function createDocCache(idb = globalThis.indexedDB, { maxBytes = DOC_CACH
     async get(key, now = Date.now()) {
       const row = await tx('readonly', (s) => s.get(key));
       if (!row) return null;
+      // A cached document that is not the shape of one (partial write, older version) is thrown away, and the file is read again.
+      if (!validDoc(row.doc)) {
+        await tx('readwrite', (s) => s.delete(key)).catch(() => {});
+        return null;
+      }
       await tx('readwrite', (s) => s.put({ ...row, lastUsed: now })).catch(() => {});
       return row.doc;
     },

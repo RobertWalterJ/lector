@@ -213,6 +213,8 @@ export function createReader(cb) {
       const t = state.querySelector('.state-title');
       if (t && !state.hidden) t.textContent = text;
     },
+    /** True while the loading line (spinner) is showing. */
+    get loading() { return !state.hidden && Boolean(state.querySelector('.spinner')); },
     /** status: null | {kind: 'loading', site?, title?} | {kind: 'error', message, retry} */
     setStatus(status) {
       state.replaceChildren();

@@ -68,6 +68,9 @@ public class ReaderPlugin extends Plugin {
         public void onServiceDisconnected(ComponentName name) {
             service = null;
             binding = false;
+            // The service process died (the system killed it): whatever the web layer thought was loaded is gone. Tell it,
+            // so it stops showing "playing" and loads the queue again, from the same place, on the next play.
+            notifyListeners("state", new JSObject().put("state", "stopped"));
         }
     };
 
@@ -120,7 +123,20 @@ public class ReaderPlugin extends Plugin {
         }
         if (!binding) {
             binding = true;
-            getContext().bindService(new Intent(getContext(), ReaderService.class), connection, Context.BIND_AUTO_CREATE);
+            boolean bound;
+            try {
+                bound = getContext().bindService(new Intent(getContext(), ReaderService.class), connection, Context.BIND_AUTO_CREATE);
+            } catch (RuntimeException e) {
+                bound = false;
+            }
+            if (!bound) {
+                // The service could not be reached. Without this, binding stayed "in progress" for ever and every later call waited.
+                binding = false;
+                synchronized (waiting) {
+                    waiting.clear();
+                }
+                notifyListeners("error", new JSObject().put("code", "speech-error").put("index", 0));
+            }
         }
     }
 

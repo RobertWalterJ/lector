@@ -46,9 +46,21 @@ docs/             specs, decisions and findings, packaging notes
 
 ## Development
 
-- `npm test` runs the unit tests. `npm run build` writes `dist/`. `npm run check` inspects the built package. `npm run smoke` starts the built side panel, Welcome page and Settings in jsdom with a stand-in for the chrome APIs and walks the main paths; it fails on any uncaught error. `npm run verify` runs all four.
+- `npm test` runs the unit tests. `npm run build` writes `dist/`. `npm run check:bundle` inspects the built package. `npm run smoke` starts the built side panel, Welcome page and Settings in jsdom with a stand-in for the chrome APIs and walks the main paths; it fails on any uncaught error. `npm run hostile` opens a generated corpus of hostile files. `npm run verify` runs all five; it needs only Node, and it is what CI runs.
 - `node scripts/dev/harness-server.mjs 4173` serves `dist/` with a stubbed `chrome` API and a fake voice, so the pages can be opened in an ordinary browser tab. Dev only; never shipped.
 - All values live in `src/constants.js`; all interface text in `src/_locales/en/strings.json`.
+
+## Testing
+
+- `npm run verify` is the quick gate (unit tests, build, bundle check, smoke test, hostile files). It needs only Node 24 and is what CI runs.
+- `npm run check` is the full gate before a release. It runs `verify`, rebuilds the Android web build (`mobile/www`), then every guard below. It needs Playwright with Chromium (`npm i -g playwright`, or set `NODE_PATH` and `PLAYWRIGHT_BROWSERS_PATH`) and takes about two minutes.
+- The browser guards live in `test/robust/` and drive the real app in Chromium at 400 px wide. They build their documents in code, so no copyrighted file is committed.
+  - `npm run regress`: one check per hang or soft-lock fixed in 0.9.1 (a crashed or silent PDF worker, open A then B, Escape with focus outside a sheet, a dead "Try again", a stray rejection).
+  - `npm run monkey`: seeded random taps, keys, Back presses, swipes, opens and play spam. After every step nothing may be left over the page, no screen may stay locked, nothing may stay on "Opening..." past 15 s, and Escape and Back must always unwind. A failure prints the seed and the last 30 actions; replay with `npm run monkey -- --seed 3 --steps 600`.
+  - `npm run torture`: nineteen generated documents (a 2 MB text, a 300-page PDF, deeply nested Word and book files, a 1 MB word, right-to-left and control characters, damaged files) each opened through the full app within a time budget.
+  - `npm run recovery`: damaged settings and damaged rows in every IndexedDB store, a kill between a reading place moving and its save, and storage that refuses to open. The app must start and keep what is good.
+  - `npm run perf`: open-time budgets, a heap-growth check over 25 opens and a Library refresh budget.
+- The Android service has plain-Java rules in `ReaderGuards.java` with JUnit tests (`mobile/android/app/src/test`). The rest of `ReaderService` needs a phone; see `docs/decisions.md` (11 December 2026, 0.9.1) for what to check by hand.
 
 ## Forks
 
