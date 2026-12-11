@@ -38,6 +38,7 @@ import { LAYOUT_VERSION } from '../../src/documents/layout-version.js';
 import { buildPageMap, sectionJump, sectionStarts } from './lib/page-map.js';
 import { createNotes } from './lib/notes.js';
 import { exportBackup, importBackup } from './lib/backup.js';
+import { guardNavigation, setExternalOpener } from './lib/links.js';
 import { academicRules } from './lib/academic.js';
 import { findInDocument } from './lib/search.js';
 import { Clipboard } from '@capacitor/clipboard';
@@ -73,6 +74,8 @@ const ShareIn = registerPlugin('ShareIn');
 const FileIn = registerPlugin('FileIn'); // native only: a file shared from another app
 const Updater = registerPlugin('Updater'); // native only: self-update from the private GitHub page
 const Reader = registerPlugin('Reader'); // native only: the reading service (natural voices, lock screen, screen off)
+setExternalOpener((url) => ShareIn.openLink({ url })); // the one way a link leaves the app (http and https only)
+guardNavigation();
 const Exporter = registerPlugin('Exporter'); // native only: audio files, quote cards, quote videos, the share sheet
 const native = Capacitor.isNativePlatform();
 // The screen stays on while reading when the setting is on (the window flag lives in the Reader plugin).

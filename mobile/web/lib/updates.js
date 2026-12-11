@@ -32,6 +32,7 @@ const COPY = {
   'installer-failed': "Android didn't open the installer. Tap Install to try again.",
   busy: 'An update is already downloading.',
   'needs-permission': 'Allow Lector to install updates, then tap Install again.',
+  'hash-mismatch': "The update didn't match the checksum GitHub published, so Lector didn't install it.",
   'wrong-signature': "That update isn't signed with your key, so Lector didn't install it.",
   'not-newer': "That update isn't newer than this version, so Lector didn't install it.",
 };

@@ -136,6 +136,51 @@ public final class Synth {
         return "supertonic".equals(family) ? SUPERTONIC_PACE : 1f;
     }
 
+    /**
+     * The fastest each family can be asked to speak before it garbles. Past this, the model's own speed control
+     * squeezes its sound lengths and words get swallowed, slurred or turned into breaths (measured with a speech
+     * recogniser on the same sentences: Supertonic at 1.5 got 45 to 63% of words wrong when sped up by the model, 9%
+     * when made at its normal pace and sped up afterwards). Faster reading is made at this rate and the rest is done by
+     * time-stretching the finished audio, which keeps every sound and the pitch.
+     */
+    static float maxModelRate(String family) {
+        if ("supertonic".equals(family)) return 1.0f;
+        return 3f; // Piper and Kokoro stay clear at their own faster speeds (Piper: 10% at 2.0, about as good as stretching)
+    }
+
+    /** The rate to hand the model for a reading speed of `rate`; the audio is then stretched by rate / this. */
+    public static float modelRate(String voiceId, float rate) {
+        VoiceCatalog.Voice v = VoiceCatalog.voice(voiceId);
+        if (v == null) return rate;
+        VoiceCatalog.Pack pack = VoiceCatalog.pack(v.pack);
+        return pack == null ? rate : Math.min(rate, maxModelRate(pack.family));
+    }
+
+    /**
+     * Audio at the reading speed `rate`, for exports: made at the model's comfortable rate, then sped up without
+     * changing the pitch (Sonic, the same method Android's own audio speed control uses).
+     */
+    public Pcm synthesizeAtSpeed(String text, String voiceId, float rate) throws IOException {
+        float made = modelRate(voiceId, rate);
+        Pcm p = synthesize(text, voiceId, made);
+        return new Pcm(stretch(p.samples, p.sampleRate, rate / made), p.sampleRate);
+    }
+
+    /** Speeds mono 16-bit audio up (or slows it down) by `factor` at the same pitch. */
+    static short[] stretch(short[] in, int sampleRate, float factor) {
+        if (in.length == 0 || Math.abs(factor - 1f) < 0.01f) return in;
+        Sonic s = new Sonic(sampleRate, 1);
+        s.setSpeed(Math.max(0.5f, Math.min(3f, factor)));
+        s.setPitch(1f);
+        s.setRate(1f);
+        s.setQuality(1); // the slower, cleaner pitch search: speech is the whole point
+        s.writeShortToStream(in, in.length);
+        s.flushStream();
+        short[] out = new short[s.samplesAvailable()];
+        int n = s.readShortFromStream(out, out.length);
+        return n == out.length ? out : java.util.Arrays.copyOf(out, n);
+    }
+
     /** True for a voice fast enough to make whole clauses at once: longer chunks keep its phrasing natural. */
     public static boolean isQuick(String voiceId) {
         VoiceCatalog.Voice v = VoiceCatalog.voice(voiceId);

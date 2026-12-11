@@ -4,6 +4,7 @@ package io.github.robertwalterj.lector;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import androidx.core.content.pm.ShortcutInfoCompat;
 import androidx.core.content.pm.ShortcutManagerCompat;
 import androidx.core.graphics.drawable.IconCompat;
@@ -85,6 +86,38 @@ public class ShareInPlugin extends Plugin {
         }
         pendingAction = item;
         return true;
+    }
+
+    /**
+     * Opens a link from a document in the system browser. The only way a link ever leaves the app: http
+     * and https only, no embedded password, a plain address of reasonable length. The web layer calls it
+     * after a tap on the link; anything else is refused here too.
+     */
+    @PluginMethod
+    public void openLink(PluginCall call) {
+        String url = call.getString("url", "");
+        Uri u = url == null || url.length() > 2048 ? null : Uri.parse(url);
+        if (u == null || !isOpenable(u)) {
+            call.reject("Only web links can be opened.", "bad-link");
+            return;
+        }
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE);
+            if (getActivity() != null) getActivity().startActivity(view);
+            else getContext().startActivity(view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            call.resolve();
+        } catch (RuntimeException e) {
+            call.reject("No app could open that link.", "no-app");
+        }
+    }
+
+    /** http or https, a host, no user info, no control characters or spaces. */
+    static boolean isOpenable(Uri u) {
+        String scheme = u.getScheme();
+        if (scheme == null || !(scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))) return false;
+        String host = u.getHost();
+        if (host == null || host.isEmpty() || u.getUserInfo() != null) return false;
+        return !u.toString().matches(".*[\\x00-\\x20\\x7f].*");
     }
 
     /** Returns the shared item waiting to be read, once, or an empty object. */

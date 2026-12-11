@@ -63,6 +63,14 @@ public class UpdaterPlugin extends Plugin {
     private final AtomicBoolean installing = new AtomicBoolean(false);
     /** Size from the last check, used when the download response does not say. */
     private volatile long expectedSize = -1;
+    /**
+     * The one asset the last check offered, and its published SHA-256 (GitHub lists a digest on each release
+     * asset; empty when it does not). install() takes no asset from the web layer on trust: only this one.
+     */
+    private volatile long checkedAssetId = -1;
+    private volatile String checkedSha256 = null;
+    /** No Lector build is anywhere near this; a bigger "update" is refused before it is downloaded. */
+    private static final long MAX_APK_BYTES = 400L * 1024 * 1024;
 
     /** Raised for a failure that maps to one of the codes the web layer understands. */
     private static final class UpdateException extends Exception {
@@ -178,6 +186,7 @@ public class UpdaterPlugin extends Plugin {
             boolean newer = build > current;
             long assetId = -1;
             long size = 0;
+            String sha = null;
             JSONArray assets = rel.optJSONArray("assets");
             String want = "lector-" + build + ".apk";
             for (int i = 0; assets != null && i < assets.length(); i++) {
@@ -186,11 +195,15 @@ public class UpdaterPlugin extends Plugin {
                 if (name.equals(want) || (assetId < 0 && name.endsWith(".apk") && !name.endsWith("-debug.apk"))) {
                     assetId = a.getLong("id");
                     size = a.optLong("size", 0);
+                    sha = NetRules.parseSha256Digest(a.optString("digest", ""));
                     if (name.equals(want)) break;
                 }
             }
             if (newer && assetId < 0) throw new UpdateException("check-failed", "no app file in the release");
+            if (newer && (size <= 0 || size > MAX_APK_BYTES)) throw new UpdateException("check-failed", "odd file size");
             expectedSize = size > 0 ? size : -1;
+            checkedAssetId = newer ? assetId : -1;
+            checkedSha256 = newer ? sha : null;
             out.put("available", newer);
             if (newer) {
                 out.put("assetId", assetId);
@@ -222,6 +235,11 @@ public class UpdaterPlugin extends Plugin {
         final long id = parsed;
         if (id <= 0) {
             call.reject("no file id " + call.getData().opt("assetId"), "failed");
+            return;
+        }
+        // Only the file the last check found. The web layer cannot point the updater at another one.
+        if (id != checkedAssetId || expectedSize <= 0) {
+            call.reject("Check for updates first.", "check-failed");
             return;
         }
         if (!installing.compareAndSet(false, true)) {
@@ -279,6 +297,7 @@ public class UpdaterPlugin extends Plugin {
         File out = new File(dir, "lector-update.apk");
 
         // First hop carries the pass. The redirect to GitHub's file storage must not.
+        if (assetId != checkedAssetId) throw new UpdateException("check-failed", "not the file that was checked");
         HttpURLConnection c = open(API + "releases/assets/" + assetId, tok, "application/octet-stream");
         try {
             int hops = 0;
@@ -287,7 +306,8 @@ public class UpdaterPlugin extends Plugin {
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                     String loc = c.getHeaderField("Location");
                     c.disconnect();
-                    if (loc == null || !loc.startsWith("https://") || ++hops > MAX_REDIRECTS) throw new UpdateException("download-failed", "redirect " + status + " at step " + hops);
+                    // GitHub's own hosts only, over https (NetRules). The pass is never sent past the first hop.
+                    if (loc == null || !NetRules.trustedRedirect(loc) || ++hops > MAX_REDIRECTS) throw new UpdateException("download-failed", "redirect " + status + " at step " + hops);
                     c = open(loc, null, "application/octet-stream");
                     continue;
                 }
@@ -303,8 +323,10 @@ public class UpdaterPlugin extends Plugin {
             try (InputStream in = c.getInputStream(); OutputStream os = new FileOutputStream(out)) {
                 int n;
                 while ((n = in.read(buf)) != -1) {
-                    os.write(buf, 0, n);
                     received += n;
+                    // More than the size the release announced (or than any build could be): stop.
+                    if (received > MAX_APK_BYTES || (expectedSize > 0 && received > expectedSize)) throw new UpdateException("download-failed", "more than " + expectedSize + " bytes");
+                    os.write(buf, 0, n);
                     long now = System.currentTimeMillis();
                     if (now - lastEmit >= PROGRESS_MS) {
                         lastEmit = now;
@@ -313,7 +335,10 @@ public class UpdaterPlugin extends Plugin {
                 }
             }
             emitProgress(received, total);
-            if (received == 0 || (total > 0 && received != total)) throw new UpdateException("download-failed", "got " + received + " of " + total + " bytes");
+            if (received == 0 || (total > 0 && received != total) || (expectedSize > 0 && received != expectedSize)) throw new UpdateException("download-failed", "got " + received + " of " + total + " bytes");
+            // The published checksum, when GitHub gave one. Android's signature check below stays the final gate.
+            String want = checkedSha256;
+            if (want != null && !want.equalsIgnoreCase(VoiceCatalog.sha256(out, null))) throw new UpdateException("hash-mismatch");
             return out;
         } catch (UpdateException e) {
             //noinspection ResultOfMethodCallIgnored
@@ -405,6 +430,7 @@ public class UpdaterPlugin extends Plugin {
 
     /** Opens a GET with redirects off. Pass a null token to leave the Authorization header out. */
     private static HttpURLConnection open(String url, String tok, String accept) throws UpdateException {
+        if (!NetRules.trustedRedirect(url)) throw new UpdateException("download-failed", "address not allowed");
         try {
             HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
             c.setInstanceFollowRedirects(false);

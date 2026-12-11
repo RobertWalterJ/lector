@@ -6,8 +6,12 @@ import { LIMITS } from '../constants.js';
 // Zero-width, soft hyphen and bidirectional control characters (spec 5.1).
 const INVISIBLE = /[­​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
 
+// Control characters (NUL, bell, escape, DEL and the C1 range) and the Unicode "tag" characters that can
+// carry hidden text. They are never speech and never layout.
+const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u{E0000}-\u{E007F}]/gu;
+
 export function cleanText(s) {
-  return s.replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
+  return s.replace(INVISIBLE, '').replace(CONTROL, '').replace(/\s+/g, ' ').trim();
 }
 
 const HEADING = /^H([1-6])$/;

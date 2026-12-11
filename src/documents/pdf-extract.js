@@ -2,6 +2,7 @@
 // Ported from CitySteps Reader (Robert's own project), app/js/parse/extract.js
 
 import { mapOutline } from './pdf-text.js';
+import { DOC_LIMITS } from './limits.js';
 
 // Pull raw text items out of a PDF.js document, page by page.
 //
@@ -65,9 +66,22 @@ async function structOrder(page) {
 
 export async function extractPages(doc, { onPage, OPS } = {}) {
   const pages = [];
+  let chars = 0;
   for (let p = 1; p <= doc.numPages; p++) {
+    // Enough text is in hand: stop, and say so (the document opens, flagged as cut short).
+    if (chars > DOC_LIMITS.PDF_MAX_CHARS) {
+      pages.truncated = true;
+      break;
+    }
     const page = await doc.getPage(p);
     const vp = page.getViewport({ scale: 1 });
+    // A page larger than the PDF specification allows is skipped, not laid out.
+    if (!(vp.width > 0 && vp.height > 0) || vp.width > DOC_LIMITS.PDF_MAX_PAGE_POINTS || vp.height > DOC_LIMITS.PDF_MAX_PAGE_POINTS) {
+      pages.push({ n: p, W: 612, H: 792, items: [], images: [] });
+      page.cleanup?.();
+      onPage?.(p, doc.numPages);
+      continue;
+    }
     const tc = await page.getTextContent({ includeMarkedContent: true });
     // Loading the operator list also loads the page's fonts, so their real names (".-Bold") are known.
     const ops = await page.getOperatorList().catch(() => null);
@@ -103,6 +117,7 @@ export async function extractPages(doc, { onPage, OPS } = {}) {
     }
     const tags = await structOrder(page);
     const images = OPS && ops ? await imagesOn(ops, OPS, vp.width, vp.height).catch(() => []) : [];
+    for (const it of items) chars += it.s.length;
     pages.push({ n: p, W: vp.width, H: vp.height, items, images, ...(tags ? { tags } : {}) });
     page.cleanup?.();
     onPage?.(p, doc.numPages);

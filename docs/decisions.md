@@ -356,3 +356,32 @@ Kokoro is the only voice that sounds clearly better than Piper medium, and it is
 - **Numbers.** Supertonic has no espeak-ng front end and reads the characters it is given. Measured by comparing audio lengths: "215 units" took as long as "two one five units" (1.78 s against 1.79 s, and 2.16 s for "two hundred fifteen units"), and "12%" came out shorter than "twelve". `SpeechText.java` therefore turns numbers, years, ordinals, money, percent, clock times and a few abbreviations (Mr., Dr., St., Ave. and similar) into words before text goes to a Supertonic voice. Kokoro and Piper are unchanged because espeak-ng does this for them.
 - **Order and labels.** The Voices screen lists Supertonic, then Piper, then Kokoro. Only Kokoro says "Natural, slower".
 - **Sample rate.** The audio track is built from the sample rate the engine reports, and the exporter resamples to its own 44100 Hz, so 44100 needed no change there.
+
+## 11 December 2026: security round for hostile files and links (0.9.0)
+
+Modelled on the round done for Folio. Every file, address and link Lector reads is treated as hostile. The full defence list, the limits table and how to run the tests are in `SECURITY.md`.
+
+- **Book scripts could run in the app.** Foliate's frames were `sandbox="allow-same-origin allow-scripts"`, so a script inside an EPUB ran with the app's origin and could reach the Capacitor bridge. The frames now carry `allow-same-origin` only, and chapter documents are cleaned before they are shown (scripts, frames, objects, base tags, meta refresh, `on*` attributes and `javascript:` addresses removed; a per-chapter CSP that allows only blob and data resources). Patches in `mobile/web/vendor/foliate-js` are marked `LECTOR PATCH (security)`; re-apply them when updating foliate-js.
+- **Limits live in one file**, `src/documents/limits.js`, and are checked before bytes are inflated or parsed: zip entry count, declared and actual sizes, compression ratio, unsafe names, XML nesting and entity tricks (external and recursive entities refused), HTML nesting, PDF page count, page size and text size, plus time budgets for opening a book and for the PDF worker.
+- **Links never move the WebView.** A capture-phase guard stops every navigation, the Java WebView client drops any address that is not the app's own, and a tap on a link in a book goes to the system browser through `ShareIn.openLink` (http and https only, after the tap).
+- **Article fetching** (`src/shared/url-safety.js`, `getWithRedirects`): http and https only, no credentials, ports 80, 443, 8080 and 8443 only, no private, loopback, link-local or single-label hosts, http upgraded to https, at most 5 redirects and each hop checked again. The phone cannot see what a name resolves to, so a public name that points at a private address is not caught; this is listed in `SECURITY.md`.
+- **Native downloads.** The updater only accepts the asset it checked, follows redirects only to GitHub hosts, checks size and the SHA-256 digest GitHub publishes, and leaves Android's signature check as the last gate. Voice packs follow the same redirect rule, are capped at their pinned size, and the unpacker refuses traversal, absolute names, links and devices and caps entries and unpacked bytes. The rules are plain Java (`NetRules`, `TarRules`) with JUnit tests.
+- **Android.** Cleartext traffic off with a network security config, WebView file access off, debugging only in debuggable builds, `file:` intents refused, shared files from our own providers refused, inbox files purged after an hour, FileProvider paths narrowed.
+- **Backups** are validated field by field on import (kinds, block types, counts, lengths, numbers, addresses), not just parsed.
+- **Mobile CSP** added (no `unsafe-eval`, no remote hosts, no inline script); the extension CSP now sets `object-src 'none'`, `base-uri 'none'` and limits `connect-src` to the voice host.
+- **Tests.** `npm run hostile` builds a synthetic corpus (121 files, 134 with `--big`) into `test/hostile/out/` and opens each in its own capped process, asserting no hang, no network call, no script run and a plain error code. `test/safety.test.js` and `test/hostile.test.js` run in `npm test`; `npm run verify` now includes the hostile run.
+- **Needs a device check:** the new CSP and the script-free book frames (Capacitor injects its bridge in a way a strict CSP can block), and the narrowed FileProvider paths with the camera plugin.
+
+## 11 December 2026: faster reading without garbling (0.9.0)
+
+Robert heard Supertonic mispronounce, skip words and breathe at 1.5x and above. The cause: Lector passed the reading speed straight to the model, and Supertonic's speed control squeezes its predicted sound lengths until whole syllables vanish. Measured with a speech recogniser (Moonshine tiny) on five test sentences, share of words wrong:
+
+| Reading speed | Supertonic, model sped up | Supertonic, made at 1.0 then stretched | Piper Cori, model sped up |
+|---|---|---|---|
+| 1.25 | 15 to 18% | 1 to 4% | 3% |
+| 1.5 | 45 to 63% | 9% | 9 to 11% |
+| 2.0 | 76% | 35% | 10 to 26% |
+
+- **Supertonic is always made at its normal pace** (reading speed 1.0, model speed 1.4). Anything faster is done by time-stretching the finished audio: on the audio track (`PlaybackParams`, which Android builds on Sonic) while reading, and with Sonic itself (vendored, Apache 2.0, `Sonic.java`) for exports and on phones that refuse `PlaybackParams`. Pitch stays put.
+- **Piper and Kokoro are unchanged**: their own speed control holds up as well as stretching does.
+- The cap lives in `Synth.maxModelRate`; `ReaderService` makes audio at `Synth.modelRate` and the track supplies the rest.

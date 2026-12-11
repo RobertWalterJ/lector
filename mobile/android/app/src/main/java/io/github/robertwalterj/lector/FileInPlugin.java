@@ -29,7 +29,28 @@ public class FileInPlugin extends Plugin {
 
     @Override
     public void load() {
+        purgeStale();
         capture(getActivity().getIntent());
+    }
+
+    /** Copies left behind by a crash or a skipped release() are removed after an hour. */
+    private void purgeStale() {
+        File[] old = inbox().listFiles();
+        if (old == null) return;
+        long cutoff = System.currentTimeMillis() - 60L * 60 * 1000;
+        for (File f : old) if (f.isFile() && f.lastModified() < cutoff) f.delete();
+    }
+
+    /**
+     * Only a content: address from another app is read. Never a file: path (another app could aim it at
+     * one of Lector's own private files) and never one of Lector's own providers (its cache, exports and
+     * updates are not documents). Everything the app then does with the bytes is decided by what they
+     * are, not by what the sender called them.
+     */
+    static boolean acceptable(Uri uri, String ownPackage) {
+        if (uri == null || !"content".equals(uri.getScheme())) return false;
+        String auth = uri.getAuthority();
+        return auth != null && !auth.equals(ownPackage) && !auth.startsWith(ownPackage + ".");
     }
 
     @Override
@@ -77,6 +98,13 @@ public class FileInPlugin extends Plugin {
             uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
         }
         if (uri == null) return false;
+        if (!acceptable(uri, getContext().getPackageName())) {
+            // Consume it all the same, so it is not looked at again.
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.setData(null);
+            intent.removeExtra(Intent.EXTRA_STREAM);
+            return false;
+        }
         JSObject item = copy(uri, intent.getType());
         if (item == null) return false;
         pending = item;

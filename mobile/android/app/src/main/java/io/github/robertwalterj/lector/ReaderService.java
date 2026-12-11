@@ -400,13 +400,14 @@ public class ReaderService extends Service {
 
     /**
      * The speed has settled. Audio made earlier is being stretched by the track; start again from the current
-     * sentence so new audio is made at the reading speed itself and the track goes back to 1.0. A voice change
+     * sentence so new audio is made at the new speed (up to the model's comfortable rate; the track does the rest). A voice change
      * does the same: the old run fades out over a moment while the first (short) chunk is made.
      */
     private final Runnable neuralRateRestart = () -> {
         NeuralRun old = run;
         if (old == null || old.dead || !old.stretch || !"playing".equals(state) || !Synth.isNeural(voiceId)) return;
-        if (Math.abs(old.synthSpeed / Math.max(0.1f, rate) - 1f) < 0.05f) return; // close enough already
+        float wanted = Synth.modelRate(voiceId, rate);
+        if (Math.abs(old.synthSpeed / Math.max(0.1f, wanted) - 1f) < 0.05f) return; // close enough already
         main.removeCallbacks(this.ticker);
         run = null;
         retire(old);
@@ -740,7 +741,8 @@ public class ReaderService extends Service {
             this.myGen = myGen;
             this.voice = voice;
             this.stretch = paramsOk;
-            this.synthSpeed = speed;
+            // Made at the model's comfortable rate; the track speeds it up the rest of the way (see Synth.modelRate).
+            this.synthSpeed = paramsOk ? Synth.modelRate(voice, speed) : speed;
             this.from = from;
             this.myTexts = texts;
             this.myPauses = pauses;
@@ -869,7 +871,11 @@ public class ReaderService extends Service {
                 }
                 final Piece p = unsent.poll();
                 final String chunk = p.text;
-                p.pcm = exec.submit(() -> synth.synthesize(chunk, voice, synthSpeed));
+                // With the track stretching, audio is made at synthSpeed (already the model's comfortable rate). On a phone
+                // that will not stretch the track, Synth speeds it up itself the same way before it is played.
+                p.pcm = exec.submit(() -> stretch
+                        ? synth.synthesize(chunk, voice, synthSpeed)
+                        : synth.synthesizeAtSpeed(chunk, voice, synthSpeed));
                 queue.add(p);
             }
         }
@@ -1380,7 +1386,7 @@ public class ReaderService extends Service {
             // The web layer keeps covers as small JPEG data URLs, so it can hand one over directly.
             if (path.startsWith("data:")) {
                 int comma = path.indexOf(',');
-                if (comma < 0) return null;
+                if (comma < 0 || path.length() > 600_000) return null; // covers are small (the web layer keeps them under 150 KB)
                 byte[] raw = Base64.decode(path.substring(comma + 1), Base64.DEFAULT);
                 return BitmapFactory.decodeByteArray(raw, 0, raw.length);
             }

@@ -3,12 +3,32 @@
 // reached in each), settings, bookmarks and highlights. Cached documents are not included (they are
 // rebuilt from the file). Restoring merges: nothing already on the phone is wiped.
 import { sanitizePrefs } from '../../../src/shared/storage.js';
+import { LIMITS } from '../../../src/constants.js';
+import { cleanText } from '../../../src/extractor/blocks.js';
+import { safeLinkUrl } from '../../../src/shared/url-safety.js';
 import { PREFS_KEY, sanitizeExtras } from './prefs.js';
 import { createNotes } from './notes.js';
 import { createShelves } from './collections.js';
 import { createUpNext } from './up-next.js';
 
-export const BACKUP = Object.freeze({ APP: 'lector', FORMAT: 1, MAX_BYTES: 200 * 1024 * 1024, HISTORY_DB: 'lector-history', HISTORY_STORE: 'items' });
+export const BACKUP = Object.freeze({
+  APP: 'lector',
+  FORMAT: 1,
+  MAX_BYTES: 200 * 1024 * 1024,
+  HISTORY_DB: 'lector-history',
+  HISTORY_STORE: 'items',
+  // What one restore may bring in. A real library is far below all of these.
+  MAX_ITEMS: 5000,
+  MAX_NOTES: 50_000,
+  MAX_UP_NEXT: 500,
+  MAX_ID_CHARS: 2000,
+});
+
+/** The kinds of library item the app creates. Anything else in a backup becomes 'text'. */
+const KINDS = new Set(['text', 'url', 'document']);
+/** The block types the readers produce. */
+const BLOCK_TYPES = new Set(['paragraph', 'heading', 'listItem', 'quote', 'tableRow', 'row', 'rows']);
+const SET_ASIDE_KEYS = ['references', 'footnotes', 'tables', 'figures', 'captions', 'unreadable', 'other'];
 
 export class BackupError extends Error {
   /** @param {'not-backup'|'unknown-version'|'too-large'|'bad-file'} code */
@@ -52,34 +72,71 @@ async function historyTx(idb, mode, fn) {
   }
 }
 
+/** A time in milliseconds: a finite, non-negative number no later than a day ahead; otherwise now. */
+const time = (v) => (Number.isFinite(v) && v >= 0 && v <= Date.now() + 86_400_000 ? v : Date.now());
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const num = (v, d = 0) => (Number.isFinite(v) ? v : d);
 const str = (v, max = 2_000_000) => (typeof v === 'string' ? v.slice(0, max) : '');
+/** One line of display text: control and invisible characters out, spaces collapsed, cut to max. */
+const line = (v, max) => cleanText(str(v, max * 4)).slice(0, max);
+const int = (v, min, max) => Math.min(max, Math.max(min, Math.trunc(num(v))));
 
-function cleanBlock(b) {
-  if (!isObj(b) || typeof b.text !== 'string') return null;
-  const out = { id: num(b.id), type: str(b.type, 40) || 'p', text: b.text };
-  if (Number.isFinite(b.level)) out.level = b.level;
+/** Blocks, with the same limits a document gets when it is opened: count, characters in a block and in all. */
+function cleanBlocks(list) {
+  const out = [];
+  let chars = 0;
+  for (const b of list) {
+    if (out.length >= LIMITS.MAX_BLOCKS) break;
+    if (!isObj(b) || typeof b.text !== 'string') continue;
+    const text = cleanText(b.text.slice(0, LIMITS.MAX_BLOCK_CHARS * 2)).slice(0, LIMITS.MAX_BLOCK_CHARS);
+    if (!text) continue;
+    if (chars + text.length > LIMITS.MAX_TEXT_CHARS) break;
+    chars += text.length;
+    const block = { id: out.length, type: BLOCK_TYPES.has(b.type) ? b.type : 'paragraph', text };
+    if (Number.isInteger(b.level) && b.level >= 1 && b.level <= 6) block.level = b.level;
+    out.push(block);
+  }
   return out;
 }
 
+/** The notes a document carries (set-aside counts, scanned and read-from-picture pages): known keys, numbers only. */
+function cleanDocNotes(n) {
+  if (!isObj(n)) return undefined;
+  const pages = (a) => (Array.isArray(a) ? [...new Set(a.slice(0, 20_000).filter((x) => Number.isSafeInteger(x) && x > 0 && x <= 1_000_000))] : []);
+  const out = {};
+  if (isObj(n.setAside)) {
+    const set = {};
+    for (const k of SET_ASIDE_KEYS) if (Number.isFinite(n.setAside[k])) set[k] = int(n.setAside[k], 0, 10_000_000);
+    out.setAside = set;
+  }
+  const scan = pages(n.scanPages);
+  if (scan.length) out.scanPages = scan;
+  const ocr = pages(n.ocrPages);
+  if (ocr.length) out.ocrPages = ocr;
+  if (n.truncated === true) out.truncated = true;
+  return Object.keys(out).length ? out : undefined;
+}
+
 function cleanItem(it) {
-  if (!isObj(it) || typeof it.id !== 'string' || !it.id || it.id.length > 2000 || !Array.isArray(it.blocks)) return null;
-  const blocks = it.blocks.map(cleanBlock).filter(Boolean);
+  if (!isObj(it) || typeof it.id !== 'string' || !it.id || it.id.length > BACKUP.MAX_ID_CHARS || !Array.isArray(it.blocks)) return null;
+  const blocks = cleanBlocks(it.blocks);
+  if (!blocks.length) return null;
   const out = {
     id: it.id,
-    kind: str(it.kind, 40) || 'text',
-    url: str(it.url, 4000),
-    title: str(it.title, 500),
-    source: str(it.source, 500),
+    kind: KINDS.has(it.kind) ? it.kind : 'text',
+    // A link is kept only if it is an ordinary web address (it is fetched again, and shown, later).
+    url: safeLinkUrl(str(it.url, 4000)) ?? '',
+    title: line(it.title, 500),
+    source: line(it.source, 500),
     blocks,
-    position: Math.max(0, Math.trunc(num(it.position))),
-    sentences: Math.max(0, Math.trunc(num(it.sentences))),
-    addedAt: num(it.addedAt, Date.now()),
-    openedAt: num(it.openedAt, Date.now()),
+    position: int(it.position, 0, LIMITS.MAX_BLOCKS * 100),
+    sentences: int(it.sentences, 0, LIMITS.MAX_TEXT_CHARS),
+    addedAt: time(it.addedAt),
+    openedAt: time(it.openedAt),
   };
-  if (isObj(it.notes)) out.notes = it.notes;
-  if (typeof it.author === 'string' && it.author) out.author = str(it.author, 300);
+  const notes = cleanDocNotes(it.notes);
+  if (notes) out.notes = notes;
+  if (typeof it.author === 'string' && it.author) out.author = line(it.author, 300);
   // A small cover (lib/covers.js): only a JPEG data URL of a sensible size is kept.
   if (typeof it.cover === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(it.cover) && it.cover.length <= 150_000) out.cover = it.cover;
   return out;
@@ -87,17 +144,18 @@ function cleanItem(it) {
 
 function cleanNote(n) {
   if (!isObj(n) || typeof n.id !== 'string' || typeof n.itemKey !== 'string' || (n.type !== 'bookmark' && n.type !== 'highlight')) return null;
+  if (!n.id || n.id.length > BACKUP.MAX_ID_CHARS || !n.itemKey || n.itemKey.length > BACKUP.MAX_ID_CHARS) return null;
   return {
     id: n.id,
     itemKey: n.itemKey,
     type: n.type,
-    sentence: Math.max(0, Math.trunc(num(n.sentence))),
-    label: str(n.label, 1000),
-    start: Math.trunc(num(n.start)),
-    end: Math.trunc(num(n.end)),
+    sentence: int(n.sentence, 0, LIMITS.MAX_BLOCKS * 100),
+    label: line(n.label, 1000),
+    start: int(n.start, 0, LIMITS.MAX_BLOCK_CHARS),
+    end: int(n.end, 0, LIMITS.MAX_BLOCK_CHARS),
     text: str(n.text, 100_000),
     note: str(n.note, 100_000),
-    createdAt: num(n.createdAt, Date.now()),
+    createdAt: time(n.createdAt),
   };
 }
 
@@ -149,8 +207,8 @@ export async function importBackup(file, { idb = globalThis.indexedDB, storage =
   if (!file || typeof file.text !== 'function') throw new BackupError('bad-file');
   if (file.size > BACKUP.MAX_BYTES) throw new BackupError('too-large', 'That file is too large to be a Lector backup.');
   const data = parse(await file.text());
-  const items = (Array.isArray(data.history) ? data.history : []).map(cleanItem).filter(Boolean);
-  const notes = (Array.isArray(data.notes) ? data.notes : []).map(cleanNote).filter(Boolean);
+  const items = (Array.isArray(data.history) ? data.history.slice(0, BACKUP.MAX_ITEMS) : []).map(cleanItem).filter(Boolean);
+  const notes = (Array.isArray(data.notes) ? data.notes.slice(0, BACKUP.MAX_NOTES) : []).map(cleanNote).filter(Boolean);
   // The phone's own settings (sanitizeExtras) ride along. A backup made before they were saved lacks some or
   // all of them: those keep the value already on the phone.
   let prefs = null;
@@ -183,6 +241,6 @@ export async function importBackup(file, { idb = globalThis.indexedDB, storage =
   const shelves = isObj(data.shelves) ? await createShelves(idb).restore(data.shelves) : { collections: 0, items: 0 };
   if (prefs) storage.setItem(PREFS_KEY, JSON.stringify(prefs));
   // Up next: ids already on the phone keep their place; the backup's others follow. Items that did not come back are pruned on the next refresh.
-  if (Array.isArray(data.upNext)) createUpNext(storage).merge(data.upNext);
+  if (Array.isArray(data.upNext)) createUpNext(storage).merge(data.upNext.slice(0, BACKUP.MAX_UP_NEXT).filter((x) => typeof x === 'string' && x.length <= BACKUP.MAX_ID_CHARS));
   return { prefs: !!prefs, history, notes: { added }, shelves };
 }

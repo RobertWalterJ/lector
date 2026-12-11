@@ -6,7 +6,7 @@
 // only on demand, runs on the phone, and never fetches linked or embedded parts: images are dropped.
 import { cleanText } from '../extractor/blocks.js';
 import { DocumentError } from './errors.js';
-import { all, first, parseXml, utf8 } from './zip.js';
+import { all, assertSafeMarkup, first, parseXml, utf8 } from './zip.js';
 import { tableLines } from './tables.js';
 
 const STYLE_MAP = ["p[style-name='Title'] => h1:fresh", "p[style-name='Subtitle'] => h2:fresh"];
@@ -68,6 +68,8 @@ export function htmlToBlocks(html) {
  */
 export async function readDocx(files, bytes) {
   if (!files['word/document.xml']) throw new DocumentError('unreadable', 'no document.xml');
+  // Mammoth reads more parts than the body (styles, numbering, notes). None may carry entity tricks or absurd nesting.
+  for (const [name, part] of Object.entries(files)) if (/\.(xml|rels)$/i.test(name)) assertSafeMarkup(utf8(part));
   try {
     const body = all(parseXml(utf8(files['word/document.xml'])).documentElement, 'body')[0];
     if (!body) throw new DocumentError('unreadable', 'no body');

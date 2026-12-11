@@ -703,6 +703,35 @@ class Resources {
     }
 }
 
+// LECTOR PATCH (security). A book is untrusted. Before a chapter is served to its frame, everything that
+// can run or fetch is removed, and a Content Security Policy is added to the document itself so that
+// nothing else can either (the frame also has no `allow-scripts`, see paginator.js and fixed-layout.js).
+const CHAPTER_CSP = "default-src 'none'; img-src blob: data:; media-src blob: data:; font-src blob: data:; style-src 'unsafe-inline' blob:"
+const UNSAFE_URL = /^\s*(javascript|vbscript|data\s*:\s*text\/html)/i
+const hardenDoc = (doc, mediaType) => {
+    for (const el of doc.querySelectorAll('script,iframe,frame,frameset,object,embed,applet,base,portal,meta[http-equiv],link[rel~="prefetch"],link[rel~="preload"],link[rel~="preconnect"],link[rel~="dns-prefetch"]'))
+        el.remove()
+    for (const el of doc.querySelectorAll('*')) {
+        for (const attr of [...el.attributes]) {
+            const name = attr.name.toLowerCase()
+            if (name.startsWith('on')) el.removeAttribute(attr.name)
+            else if (['href', 'xlink:href', 'src', 'action', 'formaction', 'data', 'poster'].includes(name) && UNSAFE_URL.test(attr.value))
+                el.removeAttribute(attr.name)
+        }
+    }
+    if (mediaType === MIME.SVG) return
+    const ns = doc.documentElement?.namespaceURI
+    const head = doc.querySelector('head') ?? (() => {
+        const h = ns ? doc.createElementNS(ns, 'head') : doc.createElement('head')
+        doc.documentElement?.prepend(h)
+        return h
+    })()
+    const meta = ns ? doc.createElementNS(ns, 'meta') : doc.createElement('meta')
+    meta.setAttribute('http-equiv', 'Content-Security-Policy')
+    meta.setAttribute('content', CHAPTER_CSP)
+    head.prepend(meta)
+}
+
 class Loader {
     #cache = new Map()
     #children = new Map()
@@ -784,7 +813,10 @@ class Loader {
         return this.createURL(href, tryLoadBlob, mediaType, parent)
     }
     async loadHref(href, base, parents = []) {
-        if (isExternal(href)) return href
+        // LECTOR PATCH (security): a book never loads anything from the network. Only data: addresses
+        // stay; every other absolute or protocol-relative address is dropped.
+        if (isExternal(href)) return /^data:/i.test(href) ? href : ''
+        if (/^\s*\/\//.test(href)) return ''
         const path = resolveURL(href, base)
         const item = this.manifest.find(item => item.href === path)
         if (!item) return href
@@ -820,6 +852,7 @@ class Loader {
                 item.mediaType = MIME.HTML
                 doc = new DOMParser().parseFromString(str, item.mediaType)
             }
+            hardenDoc(doc, item.mediaType) // LECTOR PATCH (security)
             // replace hrefs in XML processing instructions
             // this is mainly for SVGs that use xml-stylesheet
             if ([MIME.XHTML, MIME.SVG].includes(item.mediaType)) {

@@ -16,12 +16,25 @@ import { LIMITS } from '../../../src/constants.js';
 import { DocumentError } from '../../../src/documents/errors.js';
 import { finishBlocks } from '../../../src/documents/index.js';
 import { hasDrmMarkers, isDrm } from '../../../src/documents/epub.js';
-import { unzipText, utf8 } from '../../../src/documents/zip.js';
+import { DOC_LIMITS, hasDangerousEntities, markupDepth } from '../../../src/documents/limits.js';
+import { assertSafeMarkup, inspectZip, unzipText, utf8 } from '../../../src/documents/zip.js';
 
 export { DocumentError };
 
 export const BOOK_EXTENSIONS = Object.freeze(['epub', 'mobi', 'azw', 'azw3', 'prc', 'fb2', 'fbz', 'fb2.zip', 'cbz']);
-export const MAX_BOOK_BYTES = 120 * 1024 * 1024;
+export const MAX_BOOK_BYTES = DOC_LIMITS.MAX_BOOK_BYTES;
+/** Opening the book's structure (foliate): after this long the book is refused. Turning it into blocks has its own budget. */
+export const OPEN_TIMEOUT_MS = 60_000;
+export const BLOCKS_BUDGET_MS = 3 * 60_000;
+
+/** Rejects with DocumentError('unreadable') when the promise has not settled in `ms`. */
+function withTimeout(promise, ms) {
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new DocumentError('unreadable', 'timeout')), ms);
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
+}
 
 const ascii = (bytes, from, to) => String.fromCharCode(...bytes.subarray(from, to));
 const startsWith = (bytes, sig) => sig.every((v, i) => bytes[i] === v);
@@ -66,10 +79,37 @@ export function sniffBook(bytes, name = '', mime = '') {
 /** Our DRM checks, before anything else reads the book. Throws DocumentError('drm'). */
 export function assertNoDrm(bytes, kind) {
   if (kind === 'mobi' && mobiHasDrm(bytes)) throw new DocumentError('drm');
+  // Every zip-based kind: entry count, declared sizes and expansion ratio, before foliate expands anything.
+  if (kind === 'epub' || kind === 'cbz' || kind === 'fbz') inspectZip(bytes);
   if (kind === 'epub') {
     const files = unzipText(bytes);
     if (!files.mimetype && !files['META-INF/container.xml']) throw new DocumentError('unsupported');
     if (isDrm(files) || hasDrmMarkers(files)) throw new DocumentError('drm');
+    assertNoEntityTricks(files);
+  }
+  if (kind === 'fbz') assertNoEntityTricks(unzipText(bytes));
+  if (kind === 'fb2') {
+    if (bytes.length > DOC_LIMITS.XML_MAX_CHARS) throw new DocumentError('too-big');
+    assertNoEntityTricks({ 'book.fb2': bytes });
+  }
+}
+
+/**
+ * Foliate parses the package and every chapter with DOMParser. No external or recursive entities in any of
+ * them; and the small structural files (package, contents, container) are not nested absurdly deep either.
+ */
+function assertNoEntityTricks(files) {
+  for (const [name, part] of Object.entries(files)) {
+    if (/\.(opf|ncx|xml|fb2)$/i.test(name)) assertSafeMarkup(utf8(part));
+    else if (/\.x?html?$/i.test(name)) {
+      const text = utf8(part);
+      if (hasDangerousEntities(text)) throw new DocumentError('unreadable', 'entities');
+      try {
+        markupDepth(text, DOC_LIMITS.HTML_MAX_DEPTH, true);
+      } catch {
+        throw new DocumentError('unreadable', 'nested too deep');
+      }
+    }
   }
 }
 
@@ -113,8 +153,9 @@ export async function openBook(bytes, { name = '', mime = '' } = {}) {
   let book;
   try {
     const { makeBook } = await import('../vendor/foliate-js/view.js');
-    book = await makeBook(file);
+    book = await withTimeout(makeBook(file), OPEN_TIMEOUT_MS);
   } catch (e) {
+    if (e instanceof DocumentError) throw e;
     throw new DocumentError(e?.name === 'UnsupportedTypeError' ? 'unsupported' : 'unreadable', e?.message);
   }
   let cover = null;
@@ -161,9 +202,14 @@ export async function bookBlocks(opened, { onProgress } = {}) {
   let chars = 0;
   let truncated = false;
   const { sections } = opened;
+  const deadline = Date.now() + BLOCKS_BUDGET_MS;
   for (let i = 0; i < sections.length; i++) {
     const s = sections[i];
     onProgress?.(i, sections.length);
+    if (Date.now() > deadline) {
+      truncated = true; // out of time: what is read so far is kept
+      break;
+    }
     if (typeof s.createDocument !== 'function') continue;
     const remaining = LIMITS.MAX_TEXT_CHARS - chars;
     if (remaining <= 0 || all.length >= LIMITS.MAX_BLOCKS) {
@@ -172,7 +218,7 @@ export async function bookBlocks(opened, { onProgress } = {}) {
     }
     let res;
     try {
-      const doc = await s.createDocument();
+      const doc = await withTimeout(s.createDocument(), 30_000);
       if (!doc?.body || isTocNav(doc)) continue;
       res = extractBlocks(neutralise(doc).body, { maxChars: remaining });
     } catch {

@@ -5,6 +5,7 @@
 // (spaces ignored) and the band is drawn on that range. This module owns the DOM and the matching;
 // main.js owns the reading position and tells it where the band goes.
 import { h } from '../../../src/shared/dom.js';
+import { openExternal } from '../lib/links.js';
 
 const STRIP = /[\s­​-‍﻿]+/g;
 const strip = (s) => String(s ?? '').replace(STRIP, '');
@@ -292,6 +293,12 @@ export function createBookPane(cb) {
       host.append(view);
       view.addEventListener('relocate', (e) => onRelocate(e.detail));
       view.addEventListener('create-overlay', () => paintBand());
+      // A tap on a link that leaves the book: never followed by the page itself. http and https only, through
+      // the system browser (lib/links.js). Anything else (javascript:, file:, intent:, tel:) does nothing.
+      view.addEventListener('external-link', (e) => {
+        e.preventDefault();
+        void openExternal(e.detail?.href_);
+      });
       await view.open(opened.book);
       view.renderer.addEventListener('relocate', (e) => onMoved(e.detail));
       view.renderer.setAttribute?.('flow', 'paginated');

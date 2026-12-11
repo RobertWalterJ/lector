@@ -16,8 +16,9 @@ const base = new URL('pdfjs/', import.meta.url).href;
  */
 export async function loadPdf(bytes) {
   // PDF.js takes ownership of the buffer it is given, so it gets a copy.
-  const task = getDocument({ data: bytes.slice(), isEvalSupported: false, verbosity: 0, standardFontDataUrl: `${base}standard_fonts/`, wasmUrl: `${base}wasm/` });
+  const task = getDocument({ data: bytes.slice(), isEvalSupported: false, enableXfa: false, maxImageSize: 16_777_216, verbosity: 0, standardFontDataUrl: `${base}standard_fonts/`, wasmUrl: `${base}wasm/` });
   const doc = await task.promise;
+  if (!(doc.numPages >= 1) || doc.numPages > 5000) { await task.destroy(); throw new Error('pdf-too-big'); }
   return {
     numPages: doc.numPages,
     async size(n) {

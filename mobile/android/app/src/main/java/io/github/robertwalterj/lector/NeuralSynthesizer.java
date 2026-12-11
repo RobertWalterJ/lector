@@ -20,7 +20,7 @@ final class NeuralSynthesizer implements ExportSynth {
     @Override
     public Pcm synth(String text) throws Exception {
         try {
-            Synth.Pcm p = synth.synthesize(text, voiceId, rate);
+            Synth.Pcm p = synth.synthesizeAtSpeed(text, voiceId, rate);
             return new Pcm(p.samples, p.sampleRate);
         } catch (IOException e) {
             String m = e.getMessage() == null ? "" : e.getMessage();

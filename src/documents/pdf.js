@@ -5,6 +5,7 @@
 import { extractPages, readMeta, readOutline } from './pdf-extract.js';
 import { layout } from './pdf-layout.js';
 import { DocumentError } from './errors.js';
+import { DOC_LIMITS } from './limits.js';
 
 /**
  * @param {Uint8Array} bytes
@@ -14,13 +15,16 @@ import { DocumentError } from './errors.js';
 export async function readPdf(bytes, { getDocument, OPS }, onProgress) {
   let task;
   try {
-    task = getDocument({ data: bytes, isEvalSupported: false, verbosity: 0 });
+    // Nothing in a PDF is ever run: no eval, no XFA forms, no scripting. Images over 16 megapixels are not decoded.
+    task = getDocument({ data: bytes, isEvalSupported: false, enableXfa: false, maxImageSize: 16_777_216, verbosity: 0 });
     const doc = await task.promise;
+    if (!(doc.numPages >= 1)) throw new DocumentError('unreadable', 'no pages');
+    if (doc.numPages > DOC_LIMITS.PDF_MAX_PAGES) throw new DocumentError('too-big', `pages ${doc.numPages}`);
     const meta = await readMeta(doc);
     const pages = await extractPages(doc, { OPS, onPage: (p, n) => onProgress?.(p, n) });
     const out = layout(pages);
     const outline = await readOutline(doc);
-    return { meta, ...out, ...(outline.length ? { outline } : {}) };
+    return { meta, ...out, ...(outline.length ? { outline } : {}), ...(pages.truncated ? { truncated: true } : {}) };
   } catch (err) {
     if (/password/i.test(`${err?.name ?? ''} ${err?.message ?? ''}`)) throw new DocumentError('password');
     if (err instanceof DocumentError) throw err;

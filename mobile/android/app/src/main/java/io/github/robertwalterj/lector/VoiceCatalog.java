@@ -234,8 +234,13 @@ final class VoiceCatalog {
                 int n;
                 while ((n = in.read(buf)) != -1) {
                     if (cancel.get()) throw new IOException("canceled"); // the .part file is kept for next time
-                    out.write(buf, 0, n);
                     done += n;
+                    if (done > p.bytes) { // more than the pinned size: not our file
+                        out.close();
+                        part.delete();
+                        throw new IOException("too-large");
+                    }
+                    out.write(buf, 0, n);
                     long now = System.currentTimeMillis();
                     if (now - lastReport > 250) {
                         lastReport = now;
@@ -252,6 +257,7 @@ final class VoiceCatalog {
 
     /** Opens the URL, following redirects by hand (GitHub sends assets to another host). No credentials are ever sent. */
     private static HttpURLConnection open(String url, long from) throws IOException {
+        if (!NetRules.trustedRedirect(url)) throw new IOException("redirect");
         String current = url;
         for (int hops = 0; hops < 6; hops++) {
             HttpURLConnection c = (HttpURLConnection) new URL(current).openConnection();
@@ -264,7 +270,8 @@ final class VoiceCatalog {
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = c.getHeaderField("Location");
                 c.disconnect();
-                if (loc == null || !loc.startsWith("https://")) throw new IOException("redirect");
+                // Only GitHub's own hosts, over https, on the default port (NetRules).
+                if (!NetRules.trustedRedirect(loc)) throw new IOException("redirect");
                 current = loc;
                 continue;
             }
@@ -290,10 +297,16 @@ final class VoiceCatalog {
         }
     }
 
-    /** Unpacks a .tar.bz2 into dest, dropping the single top-level folder and refusing any path that escapes dest. */
+    /**
+     * Unpacks a .tar.bz2 into dest, dropping the single top-level folder. Refuses (bad-archive) any path that
+     * escapes dest, any absolute path, any link (symbolic or hard) and any device or pipe; stops at TarRules'
+     * entry and size limits.
+     */
     private static void unpack(File archive, File dest, long total, AtomicBoolean cancel, Progress progress) throws IOException {
         if (!dest.mkdirs()) throw new IOException("storage");
         String destPath = dest.getCanonicalPath() + File.separator;
+        long maxBytes = TarRules.maxUnpackedBytes(total);
+        long written = 0;
         long lastReport = 0;
         long entries = 0;
         try (TarArchiveInputStream tar = new TarArchiveInputStream(
@@ -301,25 +314,28 @@ final class VoiceCatalog {
             TarArchiveEntry e;
             while ((e = tar.getNextEntry()) != null) {
                 if (cancel.get()) throw new IOException("canceled");
-                String name = e.getName();
-                int slash = name.indexOf('/');
-                if (slash < 0) continue; // the top folder itself
-                String rel = name.substring(slash + 1);
-                if (rel.isEmpty()) continue;
+                if (++entries > TarRules.MAX_ENTRIES) throw new IOException("bad-archive");
+                if (e.isSymbolicLink() || e.isLink() || !(e.isDirectory() || e.isFile())) throw new IOException("bad-archive");
+                if (e.getSize() > maxBytes - written) throw new IOException("bad-archive");
+                String rel = TarRules.relativeName(e.getName());
+                if (rel == null) continue; // the top folder itself
                 File out = new File(dest, rel);
                 if (!out.getCanonicalPath().startsWith(destPath)) throw new IOException("bad-archive");
                 if (e.isDirectory()) {
                     out.mkdirs();
-                } else if (e.isFile()) {
+                } else {
                     File parent = out.getParentFile();
                     if (parent != null) parent.mkdirs();
                     try (OutputStream os = new FileOutputStream(out)) {
                         byte[] buf = new byte[1 << 16];
                         int n;
-                        while ((n = tar.read(buf)) != -1) os.write(buf, 0, n);
+                        while ((n = tar.read(buf)) != -1) {
+                            written += n;
+                            if (written > maxBytes) throw new IOException("bad-archive");
+                            os.write(buf, 0, n);
+                        }
                     }
-                } // links and devices are ignored
-                entries++;
+                }
                 long now = System.currentTimeMillis();
                 if (now - lastReport > 250) {
                     lastReport = now;

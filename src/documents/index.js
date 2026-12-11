@@ -6,14 +6,15 @@
 import { cleanText } from '../extractor/blocks.js';
 import { LIMITS } from '../constants.js';
 import { DocumentError } from './errors.js';
+import { DOC_LIMITS, breakLongWords } from './limits.js';
 import { pdfToBlocks } from './pdf-blocks.js';
 import { readEpub } from './epub.js';
 import { readDocx } from './docx.js';
-import { unzipText, utf8 } from './zip.js';
+import { inspectZip, unzipText, utf8 } from './zip.js';
 
 export { DocumentError } from './errors.js';
 
-export const MAX_FILE_BYTES = 60 * 1024 * 1024;
+export const MAX_FILE_BYTES = DOC_LIMITS.MAX_FILE_BYTES;
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const startsWith = (bytes, sig, at = 0) => sig.every((v, i) => bytes[at + i] === v);
@@ -58,13 +59,47 @@ function isMarkdown(name, mime) {
  */
 export function blocksFromLines(text, { markdown = false } = {}) {
   const blocks = [];
-  for (const line of String(text).split(/\n/)) {
+  for (const line of String(text).split(/\r\n|\r|\n/)) {
+    if (blocks.length >= LIMITS.MAX_BLOCKS) break; // finishBlocks raises the flag
     const m = markdown ? /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line) : null;
     const t = cleanText(m ? m[2] : line);
     if (!t) continue;
-    blocks.push(m ? { id: blocks.length, type: 'heading', text: t, level: m[1].length } : { id: blocks.length, type: 'paragraph', text: t });
+    if (m) {
+      blocks.push({ id: blocks.length, type: 'heading', text: t, level: m[1].length });
+      continue;
+    }
+    // One enormous line (a whole book with no line breaks) becomes paragraphs of a sensible length.
+    for (const piece of splitLong(t, DOC_LIMITS.TEXT_LINE_CHARS)) blocks.push({ id: blocks.length, type: 'paragraph', text: piece });
   }
   return blocks;
+}
+
+/** Cuts text longer than max at the last space (or sentence end) before the limit. */
+function splitLong(text, max) {
+  if (text.length <= max) return [text];
+  const out = [];
+  let rest = text;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf('. ', max);
+    if (cut < max / 2) cut = rest.lastIndexOf(' ', max);
+    if (cut < max / 2) cut = max;
+    out.push(rest.slice(0, cut + 1).trim());
+    rest = rest.slice(cut + 1).trim();
+    if (out.length >= LIMITS.MAX_BLOCKS) return out;
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+/** True when the first kilobytes hold NUL bytes or mostly control bytes: a binary file with a text name. */
+export function looksBinary(bytes) {
+  const n = Math.min(bytes.length, 8192);
+  let bad = 0;
+  for (let i = 0; i < n; i++) {
+    const c = bytes[i];
+    if (c === 0 || (c < 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 27)) bad += 1;
+  }
+  return n > 0 && bad / n > 0.02;
 }
 
 /** Applies the size limits (truncating, with a flag), cleans every field, renumbers ids. */
@@ -73,7 +108,7 @@ export function finishBlocks(blocks) {
   let chars = 0;
   let truncated = false;
   for (const b of blocks) {
-    const text = cleanText(String(b.text ?? '')).slice(0, LIMITS.MAX_BLOCK_CHARS);
+    const text = breakLongWords(cleanText(String(b.text ?? '')).slice(0, LIMITS.MAX_BLOCK_CHARS));
     if (!text) continue;
     if (chars + text.length > LIMITS.MAX_TEXT_CHARS || out.length >= LIMITS.MAX_BLOCKS) {
       truncated = true;
@@ -115,13 +150,16 @@ export async function openDocument(bytes, { name = '', mime = '', onProgress, re
     if (!readPdf) throw new DocumentError('unsupported');
     const raw = await readPdf(bytes, onProgress);
     result = { kind: 'pdf', ...pdfToBlocks(raw, { fileName: name }) };
+    if (raw?.truncated) result.truncated = true;
   } else if (sniffed === 'zip') {
+    inspectZip(bytes); // entry count, declared sizes, bomb ratio: refused before anything is expanded
     const files = unzipText(bytes);
     const isEpub = utf8(files.mimetype).trim() === 'application/epub+zip' || Boolean(files['META-INF/container.xml']);
     if (isEpub) result = { kind: 'epub', ...readEpub(files) };
     else if (files['word/document.xml']) result = { kind: 'docx', ...(await readDocx(files, bytes)) };
     else throw new DocumentError('unsupported');
   } else if (byName === 'text') {
+    if (looksBinary(bytes)) throw new DocumentError('unsupported');
     const text = utf8(bytes);
     const blocks = blocksFromLines(text, { markdown: isMarkdown(name, mime) });
     result = { kind: 'text', title: blocks.find((b) => b.type === 'heading')?.text ?? '', blocks };

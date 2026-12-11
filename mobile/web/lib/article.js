@@ -6,10 +6,11 @@
 import { Readability } from '@mozilla/readability';
 import { extractBlocks, blocksFromText, neutralise, cleanText } from '../../../src/extractor/blocks.js';
 import { LIMITS } from '../../../src/constants.js';
-import { isWebUrl } from './shared-input.js';
+import { DOC_LIMITS, markupDepth } from '../../../src/documents/limits.js';
+import { checkFetchUrl, URL_LIMITS } from '../../../src/shared/url-safety.js';
 
-export const MAX_HTML_CHARS = 8_000_000;
-export const MAX_PDF_BYTES = 60 * 1024 * 1024; // the same cap as a file opened from the phone
+export const MAX_HTML_CHARS = DOC_LIMITS.ARTICLE_MAX_HTML_CHARS;
+export const MAX_PDF_BYTES = DOC_LIMITS.ARTICLE_MAX_PDF_BYTES; // the same cap as a file opened from the phone
 
 export class ArticleError extends Error {
   /** @param {'bad-url'|'offline'|'http'|'not-html'|'too-big'|'no-text'} code */
@@ -29,6 +30,11 @@ export class ArticleError extends Error {
 export function articleFromHtml(html, url, { parse = (s) => new DOMParser().parseFromString(s, 'text/html') } = {}) {
   if (typeof html !== 'string' || !html.trim()) throw new ArticleError('no-text');
   if (html.length > MAX_HTML_CHARS) throw new ArticleError('too-big');
+  try {
+    markupDepth(html, DOC_LIMITS.HTML_MAX_DEPTH, true);
+  } catch {
+    throw new ArticleError('no-text');
+  }
   const source = hostOf(url);
   let title = '';
   let result = { blocks: [] };
@@ -62,31 +68,25 @@ export function articleFromHtml(html, url, { parse = (s) => new DOMParser().pars
  * @param {{get: (o: object) => Promise<{status: number, headers: object, data: any}>}} http  CapacitorHttp
  */
 export async function fetchArticle(url, http) {
-  if (!isWebUrl(url)) throw new ArticleError('bad-url');
   let res;
-  try {
-    res = await http.get({
-      url,
-      responseType: 'text',
-      headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5' },
-      connectTimeout: 15000,
-      readTimeout: 30000,
-      shouldEncodeUrlParams: false,
-    });
-  } catch (e) {
-    throw new ArticleError('offline', e?.message);
-  }
+  ({ res, url } = await getWithRedirects(url, http, {
+    responseType: 'text',
+    headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5' },
+    connectTimeout: 15000,
+    readTimeout: 30000,
+  }));
   if (!res || res.status < 200 || res.status >= 300) throw new ArticleError('http', String(res?.status ?? ''));
   const type = headerOf(res.headers, 'content-type');
-  if (/application\/pdf/i.test(type) || (/octet-stream/i.test(type) && /\.pdf$/i.test(pathOf(res.url || url)))) return fetchPdf(res.url || url, http);
+  if (Number(headerOf(res.headers, 'content-length')) > MAX_HTML_CHARS * 4 && !/pdf|octet-stream/i.test(type)) throw new ArticleError('too-big');
+  if (/application\/pdf/i.test(type) || (/octet-stream/i.test(type) && /\.pdf$/i.test(pathOf(url)))) return fetchPdf(url, http);
   if (type && !/html|xml|text\/plain/i.test(type)) throw new ArticleError('not-html', type);
   const body = typeof res.data === 'string' ? res.data : '';
   if (/text\/plain/i.test(type)) {
     const blocks = blocksFromText(body);
     if (!blocks.length) throw new ArticleError('no-text');
-    return { title: hostOf(res.url || url), source: hostOf(res.url || url), blocks };
+    return { title: hostOf(url), source: hostOf(url), blocks };
   }
-  return articleFromHtml(body, res.url || url);
+  return articleFromHtml(body, url);
 }
 
 /**
@@ -96,25 +96,53 @@ export async function fetchArticle(url, http) {
  */
 async function fetchPdf(url, http) {
   let res;
-  try {
-    res = await http.get({
-      url,
-      responseType: 'arraybuffer',
-      headers: { Accept: 'application/pdf,*/*;q=0.5' },
-      connectTimeout: 15000,
-      readTimeout: 120000,
-      shouldEncodeUrlParams: false,
-    });
-  } catch (e) {
-    throw new ArticleError('offline', e?.message);
-  }
+  ({ res, url } = await getWithRedirects(url, http, {
+    responseType: 'arraybuffer',
+    headers: { Accept: 'application/pdf,*/*;q=0.5' },
+    connectTimeout: 15000,
+    readTimeout: 120000,
+  }));
   if (!res || res.status < 200 || res.status >= 300) throw new ArticleError('http', String(res?.status ?? ''));
+  if (Number(headerOf(res.headers, 'content-length')) > MAX_PDF_BYTES) throw new ArticleError('too-big');
   const data = res.data;
   if (typeof data === 'string' && data.length > (MAX_PDF_BYTES * 4) / 3 + 4) throw new ArticleError('too-big');
   const bytes = typeof data === 'string' ? base64ToBytes(data) : data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
   if (!bytes?.length) throw new ArticleError('no-text');
   if (bytes.length > MAX_PDF_BYTES) throw new ArticleError('too-big');
-  return { kind: 'pdf-bytes', bytes, name: pdfNameOf(res.url || url) };
+  return { kind: 'pdf-bytes', bytes, name: pdfNameOf(url) };
+}
+
+/**
+ * One GET, with redirects followed here rather than by the native layer, so that every address (the
+ * first and each one it redirects to) goes through checkFetchUrl: http or https only, no private or
+ * local address, a normal port, no password. At most URL_LIMITS.MAX_REDIRECTS redirects. The page's
+ * final address is returned with the response.
+ * @returns {Promise<{res: object, url: string}>}
+ */
+export async function getWithRedirects(url, http, options) {
+  let current = url;
+  for (let hop = 0; hop <= URL_LIMITS.MAX_REDIRECTS; hop++) {
+    const checked = checkFetchUrl(current);
+    if (!checked.ok) throw new ArticleError('bad-url', checked.reason);
+    let res;
+    try {
+      res = await http.get({ ...options, url: checked.url, disableRedirects: true, shouldEncodeUrlParams: false });
+    } catch (e) {
+      throw new ArticleError('offline', e?.message);
+    }
+    if (res && [301, 302, 303, 307, 308].includes(res.status)) {
+      const where = headerOf(res.headers, 'location');
+      if (!where) throw new ArticleError('http', String(res.status));
+      try {
+        current = new URL(where, checked.url).href;
+      } catch {
+        throw new ArticleError('bad-url', 'redirect');
+      }
+      continue;
+    }
+    return { res, url: checked.url };
+  }
+  throw new ArticleError('http', 'too many redirects');
 }
 
 export function base64ToBytes(b64) {

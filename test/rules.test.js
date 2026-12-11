@@ -79,7 +79,12 @@ describe('manifest (spec 7.1)', () => {
   it('is Manifest V3 with the required CSP and Chrome version', () => {
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.minimum_chrome_version).toBe('142');
-    expect(manifest.content_security_policy.extension_pages).toBe("script-src 'self' 'wasm-unsafe-eval'; object-src 'self'");
+    const csp = manifest.content_security_policy.extension_pages;
+    expect(csp).toMatch(/^script-src 'self' 'wasm-unsafe-eval'; /);
+    expect(csp).toMatch(/object-src 'none'/);
+    expect(csp).toMatch(/base-uri 'none'/);
+    expect(csp).toMatch(/frame-src 'none'/);
+    expect(csp.replace("'wasm-unsafe-eval'", '')).not.toMatch(/unsafe-(eval|inline)/);
     expect(manifest.side_panel.default_path).toBe('sidepanel/sidepanel.html');
   });
   it('declares four default shortcuts (Chrome\'s limit) and the rest unassigned', () => {

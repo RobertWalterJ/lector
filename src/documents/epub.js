@@ -4,6 +4,7 @@
 import { cleanText, extractBlocks, neutralise } from '../extractor/blocks.js';
 import { LIMITS } from '../constants.js';
 import { DocumentError } from './errors.js';
+import { DOC_LIMITS, hasDangerousEntities, markupDepth } from './limits.js';
 import { all, first, kids, parseXml, utf8 } from './zip.js';
 
 // Font obfuscation is not DRM: books ship with it for their own fonts.
@@ -45,7 +46,12 @@ function looksEncrypted(text) {
 }
 
 function resolve(baseDir, href) {
-  const clean = decodeURI(href.split('#')[0].split('?')[0]);
+  let clean = href.split('#')[0].split('?')[0];
+  try {
+    clean = decodeURI(clean);
+  } catch {
+    /* a stray % in a name: use it as written */
+  }
   const parts = (baseDir + clean).split('/');
   const out = [];
   for (const p of parts) {
@@ -58,12 +64,23 @@ function resolve(baseDir, href) {
 function parseChapter(text) {
   let doc = null;
   try {
+    // XHTML is parsed as XML only when it is safe to: no external or recursive entities, not nested
+    // absurdly deep. Otherwise it goes to the HTML parser, which ignores entity declarations.
+    if (text.length > DOC_LIMITS.XML_MAX_CHARS || hasDangerousEntities(text)) throw new Error('unsafe');
+    markupDepth(text);
     const d = new DOMParser().parseFromString(text, 'application/xhtml+xml');
     if (d.documentElement && !d.getElementsByTagName('parsererror').length && d.body) doc = d;
   } catch {
     /* fall back below */
   }
-  doc ??= new DOMParser().parseFromString(text, 'text/html');
+  if (!doc) {
+    try {
+      markupDepth(text, DOC_LIMITS.HTML_MAX_DEPTH, true);
+    } catch {
+      throw new DocumentError('unreadable', 'nested too deep');
+    }
+    doc = new DOMParser().parseFromString(text, 'text/html');
+  }
   return neutralise(doc);
 }
 
