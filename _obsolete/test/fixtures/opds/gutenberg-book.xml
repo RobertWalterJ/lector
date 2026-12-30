@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Our own sample, shaped like a Project Gutenberg single-book OPDS entry (an invented book). -->
+<entry xmlns="http://www.w3.org/2005/Atom" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>urn:gutenberg:90001:2</id>
+  <title>The Lantern Keeper</title>
+  <updated>2025-06-01T08:00:00+00:00</updated>
+  <author><name>Example, A.</name></author>
+  <dcterms:language>en</dcterms:language>
+  <summary type="text">An invented summary for tests: a keeper tends a light and meets a visitor.</summary>
+  <category term="Fiction" label="Fiction"/>
+  <link type="application/epub+zip" rel="http://opds-spec.org/acquisition/open-access" href="/ebooks/90001.epub.noimages" title="EPUB (no images, older E-readers)"/>
+  <link type="application/epub+zip" rel="http://opds-spec.org/acquisition/open-access" href="/ebooks/90001.epub3.images" title="EPUB3 (E-readers incl. Send-to-Kindle)"/>
+  <link type="application/epub+zip" rel="http://opds-spec.org/acquisition/open-access" href="/ebooks/90001.epub.images" title="EPUB (older E-readers)"/>
+  <link type="application/x-mobipocket-ebook" rel="http://opds-spec.org/acquisition/open-access" href="/ebooks/90001.kindle.images" title="Kindle"/>
+  <link type="image/jpeg" rel="http://opds-spec.org/image" href="//www.gutenberg.org/cache/epub/90001/pg90001.cover.medium.jpg"/>
+  <link type="image/jpeg" rel="http://opds-spec.org/image/thumbnail" href="//www.gutenberg.org/cache/epub/90001/pg90001.cover.small.jpg"/>
+</entry>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Our own sample, shaped like the Standard Ebooks OPDS start page. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>https://standardebooks.org/feeds/opds</id>
+  <title>Sample Standard Ebooks</title>
+  <updated>2026-01-01T00:00:00Z</updated>
+  <link href="/feeds/opds" rel="self" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link href="/feeds/opds/all?query={searchTerms}" rel="search" type="application/atom+xml"/>
+  <entry>
+    <title>Newest Standard Ebooks</title>
+    <id>https://standardebooks.org/feeds/opds/new-releases</id>
+    <updated>2026-01-01T00:00:00Z</updated>
+    <content type="text">The 30 latest Standard Ebooks.</content>
+    <link href="/feeds/opds/new-releases" rel="http://opds-spec.org/sort/new" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <title>All</title>
+    <id>https://standardebooks.org/feeds/opds/all</id>
+    <updated>2026-01-01T00:00:00Z</updated>
+    <content type="text">All Standard Ebooks.</content>
+    <link href="/feeds/opds/all" rel="subsection" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+</feed>

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-i18n-title="appName">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reader</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="../base.css">
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <div class="app">
+    <header class="app-header">
+      <div class="doc-meta">
+        <h1 id="doc-title" class="doc-title"></h1>
+        <p class="doc-sub"><span id="doc-source"></span><span id="doc-time" class="doc-time"></span></p>
+      </div>
+      <button id="btn-more" class="icon-btn" type="button" aria-haspopup="menu" aria-expanded="false" data-icon="more" data-i18n-label="menuMore" data-i18n-title="menuMore"></button>
+    </header>
+
+    <div id="banners" class="banners" hidden></div>
+
+    <div class="stage">
+      <section id="empty" class="empty" aria-labelledby="empty-title">
+        <svg class="empty-mark" viewBox="0 0 72 72" aria-hidden="true" focusable="false">
+          <rect class="page" x="4" y="4" width="64" height="64" rx="16"/>
+          <rect class="line" x="16" y="16" width="38" height="5" rx="2.5"/>
+          <rect class="band" x="11" y="28" width="50" height="15" rx="5"/>
+          <rect class="line" x="16" y="34" width="30" height="4" rx="2"/>
+          <rect class="line" x="16" y="52" width="26" height="5" rx="2.5"/>
+        </svg>
+        <h2 id="empty-title" class="empty-title" data-i18n="emptyTitle"></h2>
+        <div class="empty-actions">
+          <button id="empty-page" class="btn btn-primary btn-large" type="button" data-i18n="actionReadPage"></button>
+          <button id="empty-selection" class="btn btn-link" type="button" data-i18n="actionReadSelected"></button>
+        </div>
+        <p id="tip" class="tip"></p>
+      </section>
+
+      <div id="reader" hidden>
+        <button id="read-whole" class="quiet-link" type="button" hidden data-i18n="actionReadWholePage"></button>
+        <main id="reading" class="reading" tabindex="-1" data-i18n-label="readingArea"></main>
+      </div>
+
+      <div id="fixbar" class="floating" hidden>
+        <button id="fix-btn" class="btn btn-small" type="button" data-i18n="menuFixPronunciation"></button>
+      </div>
+      <button id="away" class="pill" type="button" hidden data-icon="arrowDown" data-i18n="actionBackToReading"></button>
+      <div id="toasts" class="toasts" hidden></div>
+      <div id="sheets" class="sheets" hidden></div>
+      <div id="menus" class="menus" hidden></div>
+    </div>
+
+    <footer class="transport">
+      <div id="progress" class="progress" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" data-i18n-label="progressLabel">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+      <div class="controls">
+        <div class="controls-side controls-start">
+          <button id="speed-chip" class="chip speed-chip" type="button" data-i18n-label="voiceSpeed" data-i18n-title="voiceSpeed"></button>
+        </div>
+        <div class="controls-main">
+          <button id="prev" class="icon-btn" type="button" data-icon="skip-back" data-i18n-label="labelPrevious" data-i18n-title="labelPrevious"></button>
+          <button id="play" class="play-btn" type="button" data-state="idle"></button>
+          <button id="next" class="icon-btn" type="button" data-icon="skip-forward" data-i18n-label="labelNext" data-i18n-title="labelNext"></button>
+        </div>
+        <div class="controls-side controls-end">
+          <button id="btn-options" class="icon-btn" type="button" data-icon="display" data-i18n-label="optionsTitle" data-i18n-title="optionsTitle"></button>
+        </div>
+      </div>
+    </footer>
+  </div>
+  <div id="live" class="visually-hidden" role="status" aria-live="polite"></div>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

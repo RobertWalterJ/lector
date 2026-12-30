@@ -1,0 +1,94 @@
+apply plugin: 'com.android.application'
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
+android {
+    namespace = "io.github.robertwalterj.lector"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "io.github.robertwalterj.lector"
+        minSdkVersion rootProject.ext.minSdkVersion
+        // CI passes the run number so each build installs over the last one.
+        versionCode((System.getenv("LECTOR_VERSION_CODE") ?: "1") as Integer)
+        versionName "0.9.2"
+        // The neural voices ship arm64-v8a only (every current phone). The sherpa-onnx AAR carries four
+        // ABIs (about 150 MB of native libraries); this keeps just the one, and drops x86 emulators.
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        // A fixed debug key kept in the (private) repository, so a new build installs over the
+        // previous one instead of Android refusing it as a different app. Debug builds only.
+        debug {
+            storeFile file("lector-debug.keystore")
+            storePassword "android"
+            keyAlias "lectordebug"
+            keyPassword "android"
+        }
+        // The real key. It never lives in the repository: CI decodes it from a GitHub secret into a
+        // temporary file and passes its path and password in through the environment.
+        release {
+            def ks = System.getenv("LECTOR_KEYSTORE")
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv("LECTOR_KEYSTORE_PASSWORD")
+                keyAlias "lector"
+                keyPassword System.getenv("LECTOR_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+        release {
+            // Off: shrinking can strip classes that Capacitor plugins load by reflection.
+            minifyEnabled false
+            if (System.getenv("LECTOR_KEYSTORE")) signingConfig signingConfigs.release
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    // Reader service: media session and notification style, tar.bz2 unpacking for voice
+    // downloads, and the sherpa-onnx neural voice engine. The AAR is NOT in git: CI (and
+    // mobile/scripts/fetch-sherpa-onnx.sh locally) downloads it, checked against a pinned SHA-256.
+    implementation "androidx.media:media:1.7.1"
+    implementation "org.apache.commons:commons-compress:1.27.1"
+    implementation files('libs/sherpa-onnx-1.13.8.aar')
+    // Scanned pages: ML Kit text recognition v2, Latin script, model bundled in the app
+    // (on-device, no download, nothing sent to Google).
+    implementation "com.google.mlkit:text-recognition:16.0.1"
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

@@ -1,0 +1,28 @@
+{
+  "id": "academic-citations",
+  "entries": [
+    { "pattern": "(?<n>\\d+)(?<s>st|nd|rd|th)\\s+ed\\.", "to": "{n}{s} edition" },
+    { "pattern": "https?://(?:dx\\.)?doi\\.org/[^\\s)\\]>,;]*[^\\s)\\]>,;.]", "to": "D O I link" },
+    { "pattern": "c\\.\\s*(?<y>(?:1\\d|20)\\d{2})", "to": "circa {y}", "caseSensitive": true },
+    { "from": "ca.", "to": "circa", "next": "digit", "caseSensitive": true },
+    { "from": "et al.", "to": "and others" },
+    { "from": "ibid.", "to": "in the same place" },
+    { "from": "op. cit.", "to": "in the work cited" },
+    { "from": "loc. cit.", "to": "in the place cited" },
+    { "from": "cf.", "to": "compare" },
+    { "from": "viz.", "to": "namely" },
+    { "from": "esp.", "to": "especially" },
+    { "from": "vol.", "to": "volume", "next": "digit" },
+    { "from": "vols.", "to": "volumes", "next": "digit" },
+    { "from": "ch.", "to": "chapter", "next": "digit" },
+    { "from": "chs.", "to": "chapters", "next": "digit" },
+    { "from": "(ed.)", "to": "editor" },
+    { "from": "(eds.)", "to": "editors" },
+    { "from": "n.d.", "to": "no date" },
+    { "from": "Ph.D.", "to": "P H D", "caseSensitive": true },
+    { "from": "PhD", "to": "P H D", "caseSensitive": true },
+    { "from": "DOI", "to": "D O I", "caseSensitive": true },
+    { "from": "ISBN", "to": "I S B N", "caseSensitive": true },
+    { "from": "ISSN", "to": "I S S N", "caseSensitive": true }
+  ]
+}

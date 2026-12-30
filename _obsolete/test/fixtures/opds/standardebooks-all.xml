@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Our own sample, shaped like a Standard Ebooks OPDS acquisition feed (invented books). -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/" xmlns:opds="http://opds-spec.org/2010/catalog" xmlns:schema="http://schema.org/">
+  <id>https://standardebooks.org/feeds/opds/all</id>
+  <title>Sample Standard Ebooks: All</title>
+  <updated>2026-01-01T00:00:00Z</updated>
+  <link href="/feeds/opds/all" rel="self" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  <link href="/feeds/opds" rel="start" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link href="/feeds/opds/all?query={searchTerms}" rel="search" type="application/atom+xml"/>
+  <entry>
+    <id>https://standardebooks.org/ebooks/a-example/the-lantern-keeper</id>
+    <title>The Lantern Keeper</title>
+    <author><name>A. Example</name><uri>https://standardebooks.org/ebooks/a-example</uri></author>
+    <dc:language>en-GB</dc:language>
+    <updated>2025-12-01T00:00:00Z</updated>
+    <published>2025-12-01T00:00:00Z</published>
+    <summary>An invented summary for tests.</summary>
+    <content type="text/html">&lt;p&gt;A longer invented description, for tests only.&lt;/p&gt;</content>
+    <link href="/ebooks/a-example/the-lantern-keeper" rel="alternate" type="text/html"/>
+    <link href="/ebooks/a-example/the-lantern-keeper/downloads/cover.jpg?1" rel="http://opds-spec.org/image" type="image/jpeg"/>
+    <link href="/ebooks/a-example/the-lantern-keeper/downloads/cover-thumbnail.jpg?1" rel="http://opds-spec.org/image/thumbnail" type="image/jpeg"/>
+    <link href="/ebooks/a-example/the-lantern-keeper/downloads/a-example_the-lantern-keeper_advanced.epub?source=feed" rel="http://opds-spec.org/acquisition/open-access" title="Advanced epub" type="application/epub+zip"/>
+    <link href="/ebooks/a-example/the-lantern-keeper/downloads/a-example_the-lantern-keeper.epub?source=feed" rel="http://opds-spec.org/acquisition/open-access" title="Recommended compatible epub" type="application/epub+zip"/>
+    <link href="/ebooks/a-example/the-lantern-keeper/downloads/a-example_the-lantern-keeper.kepub.epub?source=feed" rel="http://opds-spec.org/acquisition/open-access" title="Kobo Kepub epub" type="application/kepub+zip"/>
+    <link href="/ebooks/a-example/the-lantern-keeper/downloads/a-example_the-lantern-keeper.azw3?source=feed" rel="http://opds-spec.org/acquisition/open-access" title="Amazon Kindle azw3" type="application/x-mobi8-ebook"/>
+  </entry>
+  <entry>
+    <id>https://standardebooks.org/ebooks/b-sample/short-stories</id>
+    <title>Short Stories</title>
+    <author><name>B. Sample</name></author>
+    <dc:language>en-US</dc:language>
+    <updated>2025-11-01T00:00:00Z</updated>
+    <summary>Another invented summary.</summary>
+    <link href="/ebooks/b-sample/short-stories/downloads/b-sample_short-stories.epub?source=feed" rel="http://opds-spec.org/acquisition/open-access" title="Recommended compatible epub" type="application/epub+zip"/>
+  </entry>
+</feed>

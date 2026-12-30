@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-i18n-title="welcomeDocTitle">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Welcome</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="../base.css">
+  <link rel="stylesheet" href="welcome.css">
+</head>
+<body>
+  <div class="wizard">
+    <header class="wizard-head">
+      <p class="brand" data-i18n="appName"></p>
+      <div class="progress-dots">
+        <p id="step-count" class="step-count"></p>
+        <ol id="dots" class="dots" aria-hidden="true"><li></li><li></li><li></li></ol>
+      </div>
+      <button id="skip" class="btn btn-link" type="button" data-i18n="welcomeSkip"></button>
+    </header>
+
+    <main class="wizard-body">
+      <section id="step-1" class="step" aria-labelledby="t1">
+        <h1 id="t1" class="step-title" data-i18n="welcomeStep1"></h1>
+        <p class="step-lead" data-i18n="welcomeStep1Text"></p>
+        <div class="sample-wrap">
+          <div id="sample" class="reading welcome-reading"></div>
+          <button id="sample-play" class="play-btn play-big" type="button"></button>
+        </div>
+      </section>
+
+      <section id="step-2" class="step" aria-labelledby="t2" hidden>
+        <h1 id="t2" class="step-title" data-i18n="welcomeStep2"></h1>
+        <p class="step-lead" data-i18n="welcomeStep2Text"></p>
+        <div id="look-host"></div>
+      </section>
+
+      <section id="step-3" class="step" aria-labelledby="t3" hidden>
+        <h1 id="t3" class="step-title" data-i18n="welcomeStep3"></h1>
+        <p class="step-lead" data-i18n="welcomePin"></p>
+        <ol class="pin-steps">
+          <li data-i18n="welcomePin1"></li>
+          <li data-i18n="welcomePin2"></li>
+        </ol>
+        <dl id="keycaps" class="keycaps"></dl>
+        <p class="field-hint natural-offer" id="natural-note"></p>
+      </section>
+    </main>
+
+    <footer class="wizard-foot">
+      <button id="back" class="btn" type="button" data-i18n="welcomeBack"></button>
+      <button id="next" class="btn btn-primary btn-large" type="button"></button>
+    </footer>
+  </div>
+  <div id="live" class="visually-hidden" role="status" aria-live="polite"></div>
+  <script src="welcome.js"></script>
+</body>
+</html>

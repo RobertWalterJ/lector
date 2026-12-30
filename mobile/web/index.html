@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <!-- Content Security Policy. Only this app's own scripts run. Nothing loads from the web: articles, voice packs and
+       updates are fetched by the native layer (CapacitorHttp, VoiceCatalog, UpdaterPlugin), never by the page. The
+       frames that show a book carry blob: pages and inherit this policy (and get their own, stricter one, from
+       foliate-js's chapter loader). 'unsafe-inline' is for styles only, never scripts. Checked by test/safety.test.js. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' blob:; img-src 'self' data: blob:; font-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Lector</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div id="app"></div>
+  <div id="sheet-root"></div>
+  <noscript>Lector needs JavaScript to read aloud.</noscript>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

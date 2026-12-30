@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lector mark, "Book into sound": an open book whose line being read is lit by the lamp band,
+     running off the page into a voice wave. Drawn on the 108 dp adaptive canvas inside the 66 dp
+     safe circle. Source of truth for every other icon size (see scripts/make-icons.mjs). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:pivotX="57.5" android:pivotY="57" android:scaleX="0.92" android:scaleY="0.92" android:translateX="-6.4" android:translateY="-3.5">
+        <path android:fillColor="#D9CFB8" android:fillAlpha="1" android:pathData="M30,70.2 C38,68.6 45,69.4 51,73.4 C57,69.4 64,68.6 72,70.2 V72.8 C64,71.2 57,72 51,76 C45,72 38,71.2 30,72.8Z"/>
+        <path android:fillColor="#FBF7EC" android:fillAlpha="1" android:pathData="M51,44 C45.5,40 38.5,39.2 31.5,40.6 V69 C38.5,67.8 45.5,68.4 51,71.6 Z"/>
+        <path android:fillColor="#FBF7EC" android:fillAlpha="1" android:pathData="M51,44 C56.5,40 63.5,39.2 70.5,40.6 V69 C63.5,67.8 56.5,68.4 51,71.6 Z"/>
+        <path android:strokeColor="#D9CFB8" android:strokeAlpha="1" android:strokeWidth="1.2" android:strokeLineCap="round" android:pathData="M51,44 V71.6"/>
+        <path android:strokeColor="#B9B2A3" android:strokeAlpha="1" android:strokeWidth="2.8" android:strokeLineCap="round" android:pathData="M35,48.4 q6.5,-1.8 12.5,-0.3"/>
+        <path android:strokeColor="#B9B2A3" android:strokeAlpha="1" android:strokeWidth="2.8" android:strokeLineCap="round" android:pathData="M35,54.4 q6.5,-1.8 12.5,-0.3"/>
+        <path android:strokeColor="#B9B2A3" android:strokeAlpha="1" android:strokeWidth="2.8" android:strokeLineCap="round" android:pathData="M35,60.4 q6.5,-1.8 9,-0.4"/>
+        <path android:fillColor="#FFD27A" android:fillAlpha="1" android:pathData="M54,51.2 Q63,48.6 73.5,49.8 V58.4 Q63,57.2 54,59.8 Z"/>
+        <path android:strokeColor="#1D2433" android:strokeAlpha="1" android:strokeWidth="2.8" android:strokeLineCap="round" android:pathData="M56.8,55.6 q7,-2 13.7,-0.9"/>
+        <path android:strokeColor="#B9B2A3" android:strokeAlpha="1" android:strokeWidth="2.8" android:strokeLineCap="round" android:pathData="M56.8,61.8 q5.5,-1.6 10,-0.8"/>
+        <path android:strokeColor="#FFD27A" android:strokeAlpha="1" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M77.00,52.90 V55.90"/>
+        <path android:strokeColor="#FFD27A" android:strokeAlpha="1" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M81.30,50.15 V58.65"/>
+        <path android:strokeColor="#FFD27A" android:strokeAlpha="1" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M85.60,47.90 V60.90"/>
+        <path android:strokeColor="#FFD27A" android:strokeAlpha="1" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M89.90,51.40 V57.40"/>
+        <path android:strokeColor="#FFD27A" android:strokeAlpha="1" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M94.20,53.65 V55.15"/>
+    </group>
+</vector>

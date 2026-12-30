@@ -1,0 +1,103 @@
+# Checks the Chrome extension and builds the Android app on every push.
+# The Android install file (APK) is attached to each run under "Artifacts".
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    name: Chrome extension checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run verify
+
+  android:
+    name: Android app
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to publish a GitHub Release (for Obtainium) on pushes to main
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Android SDK (preinstalled on the runner; accept licences, add the platform)
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "platforms;android-37" "build-tools;37.0.0" || "$SDKM" --list | grep -E "platforms;android-3|build-tools;3" | tail -10
+      - name: Install
+        run: |
+          npm ci --ignore-scripts
+          cd mobile && npm ci --ignore-scripts
+      - name: sherpa-onnx library for the neural voices (pinned version, SHA-256 checked)
+        run: mobile/scripts/fetch-sherpa-onnx.sh
+      - name: Build the web layer and copy it into the Android project
+        working-directory: mobile
+        run: |
+          npm run build
+          npx cap sync android
+      - name: Release key (from the repository secret, if it has been added)
+        id: key
+        env:
+          KEY_B64: ${{ secrets.LECTOR_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEY_B64" ]; then
+            echo "$KEY_B64" | base64 -d > "$RUNNER_TEMP/lector-release.jks"
+            echo "path=$RUNNER_TEMP/lector-release.jks" >> "$GITHUB_OUTPUT"
+            echo "signed=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release key yet: building a debug APK only, and publishing no release."
+            echo "signed=no" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the APK
+        working-directory: mobile/android
+        env:
+          LECTOR_VERSION_CODE: ${{ github.run_number }}
+          LECTOR_KEYSTORE: ${{ steps.key.outputs.path }}
+          LECTOR_KEYSTORE_PASSWORD: ${{ secrets.LECTOR_KEYSTORE_PASSWORD }}
+        run: |
+          if [ "${{ steps.key.outputs.signed }}" = "yes" ]; then
+            ./gradlew --no-daemon assembleRelease
+            mkdir -p ../../out && cp app/build/outputs/apk/release/app-release.apk "../../out/lector-${{ github.run_number }}.apk"
+          else
+            ./gradlew --no-daemon assembleDebug
+            mkdir -p ../../out && cp app/build/outputs/apk/debug/app-debug.apk "../../out/lector-${{ github.run_number }}-debug.apk"
+          fi
+          rm -f "$RUNNER_TEMP/lector-release.jks"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lector-android-${{ github.run_number }}
+          path: out/*.apk
+          retention-days: 30
+      - name: Publish a release for Obtainium (main only, release key only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.key.outputs.signed == 'yes'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER=$(grep -oP 'versionName "\K[^"]+' mobile/android/app/build.gradle)
+          gh release create "build-${{ github.run_number }}" "out/lector-${{ github.run_number }}.apk" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "Lector ${VER} (build ${{ github.run_number }})" \
+            --notes "Build ${{ github.run_number }} of Lector ${VER}, from commit ${{ github.sha }}."
