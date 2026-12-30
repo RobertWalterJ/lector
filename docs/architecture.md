@@ -43,7 +43,7 @@ The UI never holds a second copy of the position: the controller (native service
 
 ## Android web layer (`mobile/web/`)
 
-- `main.js` owns state and wires platform events to the core. It is large by design; screens live in `ui/` (library, reader, sheets, settings, mini player) and logic in `lib/` (history, shelves, notes, backup, search, exporter client, updater client, faults, and so on).
+- `main.js` owns state and wires platform events to the core. It is large by design; screens live in `ui/` (library, reader, sheets, settings pages, mini player) and logic in `lib/` (history, shelves, notes, backup, search, exporter client, updater client, faults, first-run copy, error copy, the More menu, and so on).
 - The build (`mobile/scripts/build-web.mjs`) bundles with esbuild into `mobile/www/`, code-split so Word and book support load only when needed. Node-only packages are replaced with an empty module.
 - Theme tokens are in `lib/theme-tokens.js` and written to `tokens.css` at build time (see [design.md](design.md)).
 

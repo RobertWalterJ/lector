@@ -70,8 +70,10 @@ describe('voices screen', () => {
     const picked = [];
     openVoicesSheet({ controller: c, getVoiceId: () => 'system:default', onSelect: (id) => picked.push(id), onSample: async () => {}, say: () => {} });
     await vi.waitFor(() => expect(document.querySelector('.voice2')).toBeTruthy());
-    const dl = document.querySelector('.voice2 .btn-primary');
+    const dl = document.querySelector('.voice2 .voice2-btn');
     expect(dl.textContent).toMatch(/Download 99 MB/);
+    expect(dl.querySelector('svg path[d*="m7 10 5 5 5-5"]')).toBeTruthy(); // a down arrow, not an upload one
+    expect(document.querySelector('.voice2 .voice2-actions .voice2-note').textContent).toMatch(/99 MB download.*hear a sample once it is on this phone/i);
     dl.click();
     await vi.waitFor(() => expect(document.querySelector('.prog-track')).toBeTruthy());
     for (const fn of handlers) fn({ pack: 'kokoro', phase: 'download', fraction: 0.5 });
@@ -206,7 +208,7 @@ describe('what the Add sheet accepts', () => {
 
 describe('library shelves and covers', () => {
   const items = [
-    { id: 'a', kind: 'document', title: 'Alpha', source: 'EPUB', openedAt: 3, position: 0, sentences: 10, author: 'Ann', cover: '' },
+    { id: 'a', kind: 'document', title: 'Alpha', source: 'EPUB', openedAt: 3, position: 4, progress: 4 / 9, sentences: 10, author: 'Ann', cover: '' },
     { id: 'b', kind: 'document', title: 'Beta', source: 'EPUB', openedAt: 2, position: 9, sentences: 10, author: 'Bo', cover: 'data:image/jpeg;base64,AAAA' },
     { id: 'c', kind: 'text', title: 'Gamma', source: '', openedAt: 1, position: 0, sentences: 3 },
   ];
@@ -347,7 +349,8 @@ describe('library shelves and covers', () => {
     lib.el.querySelector('.fchip-new').click();
     expect(cb.onNewShelf).toHaveBeenCalled();
     lib.refresh([]);
-    expect(lib.el.querySelector('.empty').textContent).toMatch(/Nothing here yet/);
+    // First run: a heading that says what Lector is for, and no buttons when no callbacks were given.
+    expect(lib.el.querySelector('.empty').textContent).toMatch(/Listen to anything/);
     expect([...lib.el.querySelectorAll('.empty button')]).toHaveLength(0);
   });
 });

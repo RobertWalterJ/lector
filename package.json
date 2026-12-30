@@ -20,7 +20,20 @@
     "recovery": "node test/robust/recovery.mjs",
     "perf": "node test/robust/perf.mjs",
     "check": "npm run verify && npm run build:mobile && npm run regress && npm run recovery && npm run torture && npm run perf && npm run monkey -- --seeds 4 --steps 300",
-    "verify": "npm run test && npm run build && npm run check:bundle && npm run smoke && npm run hostile"
+    "verify": "npm run test && npm run build && npm run check:bundle && npm run smoke && npm run hostile",
+    "audit": "npm audit --omit=dev && npm --prefix mobile audit --omit=dev",
+    "audit:osv": "node scripts/osv-scan.mjs",
+    "lint:security": "eslint -c eslint.security.config.js src mobile/web",
+    "fuzz": "vitest run -c vitest.fuzz.config.js",
+    "bench": "node test/bench/run.mjs",
+    "bench:compare": "node scripts/bench-compare.mjs",
+    "coverage": "vitest run -c vitest.coverage.config.js --coverage && node scripts/coverage-report.mjs",
+    "complexity": "node scripts/complexity.mjs --top 15",
+    "loc": "node scripts/loc.mjs",
+    "mutation": "stryker run",
+    "csp": "node scripts/csp-evaluate.mjs",
+    "security": "vitest run -c vitest.security.config.js && node scripts/csp-evaluate.mjs",
+    "fuzz:coverage": "node test/fuzz/jazzer/run.mjs"
   },
   "dependencies": {
     "@mozilla/readability": "0.6.0",
@@ -31,9 +44,18 @@
     "phonemizer": "1.2.1"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "10.3.0",
+    "@stryker-mutator/vitest-runner": "10.3.0",
+    "@vitest/coverage-v8": "5.0.5",
     "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "eslint-plugin-no-unsanitized": "4.1.5",
+    "eslint-plugin-security": "4.2.1",
     "fake-indexeddb": "^6.2.9",
+    "fast-check": "5.0.1",
     "jsdom": "30.1.3",
+    "playwright": "1.63.0",
+    "tinybench": "6.2.6",
     "vitest": "5.0.5"
   }
 }

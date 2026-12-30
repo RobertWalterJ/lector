@@ -38,8 +38,10 @@ const settle = async (page, ms = 15000) => {
   }
   return null;
 };
-const run = async (name, fn) => {
-  const page = await newPage(browser, { url, init: fakeWorkers });
+let scenarios = 0;
+const run = async (name, fn, size = {}) => {
+  scenarios++;
+  const page = await newPage(browser, { url, init: fakeWorkers, ...size });
   try { await fn(page); } catch (e) { failures.push(`${name}: threw ${e.message}`); }
   if (page.errors.length) failures.push(`${name}: ${page.errors[0]}`);
   const s = await page.evaluate(inspect).catch(() => null);
@@ -146,6 +148,172 @@ await run('pasting far more text than the limit says so, and one huge line is ke
   check(/very long/i.test(notice), `a truncated paste showed no notice (saw ${JSON.stringify(notice)})`);
 });
 
+
+// ---- 0.9.3 UX scenarios: first run, Settings pages, error states, the More menu, layout at large text, 206 px and landscape ----
+const text = (page, sel) => page.evaluate((q) => document.querySelector(q)?.textContent ?? '', sel);
+const TEXT = 'The first sentence is here. The second one follows it. A third closes the paragraph.';
+/** Scales every px font size in the style sheets, the way Android's font scale does (the reading text excepted). */
+const scaleText = (page, f) => page.evaluate((k) => {
+  const walk = (rules) => { for (const r of rules) { if (r.cssRules) walk(r.cssRules); if (r.style?.fontSize && /px$/.test(r.style.fontSize)) { r.__o ??= parseFloat(r.style.fontSize); r.style.setProperty('font-size', `${r.__o * k}px`); } } };
+  for (const sh of document.styleSheets) { try { walk(sh.cssRules); } catch { /* cross-origin */ } }
+}, f);
+
+await run('first run: the empty Library teaches the loop, the sample plays, and the lesson goes once there is an item', async (page) => {
+  const empty = await page.evaluate(() => { const e = document.querySelector('.empty'); return { hidden: e.hidden, text: e.textContent, steps: e.querySelectorAll('.fr-step').length }; });
+  check(!empty.hidden && /Share from Chrome/.test(empty.text) && empty.steps === 3, 'the empty Library did not show the three ways in');
+  check(/Hear how Lector reads/.test(empty.text), 'the empty Library offered no sample');
+  await page.click('.fr-sample');
+  await page.waitForSelector('.block', { timeout: 10000 });
+  check(await page.evaluate(() => window.__lector.controller.doc.sentences.length > 3), 'the sample did not open');
+  await page.evaluate(() => window.__lector.goBack());
+  await page.waitForTimeout(500);
+  const after = await page.evaluate(() => ({ hidden: document.querySelector('.empty').hidden, rows: document.querySelectorAll('.lib-row').length, meta: document.querySelector('.lib-meta')?.textContent ?? '' }));
+  check(after.hidden && after.rows === 1, 'the first-run lesson stayed once the Library had an item');
+  check(!/null|undefined|today|ago/.test(after.meta), `the row meta is odd: ${after.meta}`);
+});
+
+await run('Settings is short pages: Back and Escape go up a level, then leave', async (page) => {
+  await page.evaluate(() => window.__lector.openSettings());
+  await page.waitForTimeout(400);
+  const fit = await page.evaluate(() => { const e = document.querySelector('.settings-scroll'); return { content: e.firstElementChild.getBoundingClientRect().height, view: e.clientHeight }; });
+  check(fit.content < fit.view, `the top of Settings is ${Math.round(fit.content)} px of content in a ${fit.view} px view: it scrolls, so it is not a short list`);
+  await page.click('.set-pages [data-page="sounds"]');
+  check((await text(page, '.screen-settings .bar-title')) === 'Sounds', 'a Settings row did not open its page');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  check((await text(page, '.screen-settings .bar-title')) === 'Settings' && (await page.evaluate(() => document.getElementById('app').dataset.view)) === 'settings', 'Escape inside a Settings page did not go up one level');
+  await page.click('.set-pages [data-page="reading"]');
+  await page.evaluate(() => window.__lector.goBack()); // the system Back button
+  await page.waitForTimeout(300);
+  check((await text(page, '.screen-settings .bar-title')) === 'Settings', 'Back inside a Settings page did not go up one level');
+  await page.evaluate(() => window.__lector.goBack());
+  await page.waitForTimeout(300);
+  check((await page.evaluate(() => document.getElementById('app').dataset.view)) === 'library', 'Back at the top of Settings did not leave it');
+  await page.evaluate(() => window.__lector.openSettings());
+  await page.click('.set-pages [data-page="sounds"]');
+  check((await page.evaluate(() => document.querySelectorAll('.sound-lab, [aria-label^="Play "]').length)) === 0, 'the Sound lab is on the Sounds page');
+});
+
+await run('an error says what happened and what to do, hides the transport, and the header stops saying Opening', async (page) => {
+  await open(page, b64(CORPUS.find((c) => c.name === 'not-a-pdf.pdf').make()), 'bad.pdf');
+  const s = await settle(page, 8000);
+  check(s?.errorShown, 'a damaged PDF did not show an error');
+  const e = await page.evaluate(() => ({
+    title: document.querySelector('.reader-state .state-title')?.textContent ?? '',
+    sub: document.querySelector('.reader-state .state-sub')?.textContent ?? '',
+    icon: Boolean(document.querySelector('.reader-state .state-art svg')),
+    buttons: [...document.querySelectorAll('.reader-state button')].map((b) => b.textContent),
+    header: document.querySelector('.reader-heading')?.textContent ?? '',
+    transport: getComputedStyle(document.querySelector('.transport')).display,
+  }));
+  check(e.title && e.sub && e.icon, `the error lacked a title, a cause or an icon (${JSON.stringify(e)})`);
+  check(e.buttons.includes('Open another file') && e.buttons.includes('Paste the text instead'), `the error offered no next step (${e.buttons})`);
+  check(!/Opening/.test(e.header), `the header still says Opening (${e.header})`);
+  check(e.transport === 'none', 'the transport stayed on screen under an error');
+  await page.click('.reader-state button:has-text("Paste the text instead")');
+  await page.waitForSelector('#sheet-root .sheet textarea', { timeout: 3000 });
+});
+
+await run('the More menu is short and grouped, Remove is last, and Up next sits in the expanded player', async (page) => {
+  await page.evaluate((t) => window.__lector.open(t, { autoplay: false }), TEXT);
+  await page.waitForSelector('.block');
+  await page.click('[aria-label="More options"]');
+  await page.waitForSelector('#sheet-root .action-list');
+  const m = await page.evaluate(() => {
+    const items = [...document.querySelectorAll('#sheet-root .action-list > li')];
+    const rows = items.filter((li) => !li.classList.contains('action-group'));
+    return { rows: rows.length, groups: items.length - rows.length, last: rows.at(-1)?.textContent ?? '', lastSep: rows.at(-1)?.classList.contains('is-separated'), labels: rows.map((r) => r.querySelector('.action-label')?.textContent ?? '') };
+  });
+  check(m.rows <= 11, `the More menu has ${m.rows} rows`);
+  check(m.groups >= 3, 'the More menu is not grouped');
+  check(/Remove from library/.test(m.last) && m.lastSep, 'Remove is not the last, separated row');
+  check(!m.labels.some((l) => /Sleep timer|Voice$|Show Up next/.test(l)), `the More menu still holds ${m.labels.join(', ')}`);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  await page.click('.pull-handle');
+  await page.waitForTimeout(500);
+  const np = await page.evaluate(() => [...document.querySelectorAll('.transport-extra .np-row')].map((r) => r.textContent));
+  check(np.some((t) => /Sleep timer/.test(t)) && np.some((t) => /Up next/.test(t)), `the expanded player lacks Sleep timer or Up next (${np})`);
+  // Speed has one home: the Aa sheet is for how the page looks.
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
+  await page.click('.aa-btn');
+  await page.waitForSelector('#sheet-root .sheet');
+  check((await page.evaluate(() => document.querySelectorAll('#sheet-root [aria-label="Speed"]').length)) === 0, 'the Aa sheet still has a speed control');
+});
+
+await run('library rows show progress and time left, and In progress counts only items that were started', async (page) => {
+  await page.evaluate(async () => {
+    const L = window.__lector;
+    const long = Array.from({ length: 60 }, (_, i) => `This is sentence number ${i} of a longer text for the library.`).join(' ');
+    for (const [t, pos] of [['Started', 20], ['Never read one', 0], ['Never read two', 0], ['Never read three', 0]]) {
+      await L.open(`${t}. ${long}`, { title: t, position: pos });
+      await new Promise((r) => setTimeout(r, 250));
+      L.goBack();
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  });
+  await page.waitForTimeout(500);
+  const rows = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('.lib-row')].map((r) => [r.querySelector('.lib-title').textContent, r.querySelector('.lib-meta').textContent])));
+  check(/min left/.test(rows.Started ?? ''), `a started item shows no time left (${rows.Started})`);
+  check(/Not started/.test(rows['Never read one'] ?? ''), `an unread item is not marked Not started (${rows['Never read one']})`);
+  await page.click('.fbar-filter');
+  await page.waitForSelector('[role="menuitemradio"]');
+  const counts = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[role="menuitemradio"]')].map((b) => [b.textContent.replace(/\d+ items?$/, '').trim(), b.textContent.match(/(\d+) items?$/)?.[1]])));
+  check(counts['In progress'] === '1' && counts['Not started'] === '3', `In progress counts ${counts['In progress']} and Not started ${counts['Not started']}, not 1 and 3`);
+});
+
+await run('at 206 px wide the play button stays round, the skips fit, and nothing scrolls sideways', async (page) => {
+  await page.evaluate((t) => window.__lector.open(t, { autoplay: false }), TEXT);
+  await page.waitForSelector('.block');
+  const g = await page.evaluate(() => {
+    const r = (q) => document.querySelector(q)?.getBoundingClientRect();
+    const play = r('.play-btn');
+    const btns = [...document.querySelectorAll('.transport-main button')].filter((b) => b.offsetParent);
+    return { play: [Math.round(play.width), Math.round(play.height)], off: btns.filter((b) => { const x = b.getBoundingClientRect(); return x.left < 0 || x.right > innerWidth; }).length, n: btns.length, scrollX: document.documentElement.scrollWidth > innerWidth || document.querySelector('.transport').scrollWidth > document.querySelector('.transport').clientWidth };
+  });
+  check(g.play[0] === g.play[1], `the play button is ${g.play.join(' x ')}, not round`);
+  check(g.off === 0, `${g.off} transport buttons are clipped at 206 px`);
+  check(g.n >= 3 && g.n <= 4, `${g.n} transport buttons at 206 px (secondary controls should collapse)`);
+  check(!g.scrollX, 'the transport scrolls sideways at 206 px');
+  await page.click('.pull-handle');
+  await page.waitForTimeout(500);
+  const x = await page.evaluate(() => {
+    const ex = document.querySelector('.transport-extra');
+    const kids = [...ex.querySelectorAll('.np-speed > *, .np-chip, .np-row')].filter((b) => b.offsetParent);
+    return { over: kids.filter((b) => { const q = b.getBoundingClientRect(); return q.right > innerWidth + 1 || q.left < -1; }).length, sx: ex.scrollWidth > ex.clientWidth + 1 };
+  });
+  check(x.over === 0 && !x.sx, 'the expanded player overflows sideways at 206 px');
+}, { width: 206, height: 800 });
+
+await run('in landscape the player is one slim row and most of the screen is text', async (page) => {
+  await page.evaluate((t) => window.__lector.open(t.repeat(6), { autoplay: false }), TEXT);
+  await page.waitForSelector('.block');
+  const g = await page.evaluate(() => ({ t: document.querySelector('.transport').getBoundingClientRect().height, area: document.querySelector('.reading-area').getBoundingClientRect().height, h: innerHeight }));
+  check(g.t <= g.h * 0.3, `the player takes ${Math.round(g.t)} of ${g.h} px in landscape`);
+  check(g.area >= g.h * 0.55, `the text gets ${Math.round(g.area)} of ${g.h} px in landscape`);
+}, { width: 915, height: 412 });
+
+await run('at 160% text the segmented controls wrap instead of colliding, and Aa stays on screen', async (page) => {
+  await page.evaluate((t) => window.__lector.open(t, { autoplay: false }), TEXT);
+  await page.waitForSelector('.block');
+  await scaleText(page, 1.6);
+  const aa = await page.evaluate(() => { const b = document.querySelector('.aa-btn').getBoundingClientRect(); const m = document.querySelector('[aria-label="More options"]').getBoundingClientRect(); return { inside: b.left >= 0 && b.right <= innerWidth, apart: b.right <= m.left + 1 }; });
+  check(aa.inside && aa.apart, 'the Aa button is clipped or collides with More at 160% text');
+  await page.click('.aa-btn');
+  await page.waitForSelector('#sheet-root .segmented');
+  await scaleText(page, 1.6);
+  const seg = await page.evaluate(() => [...document.querySelectorAll('#sheet-root .segmented')].map((s) => {
+    const box = s.getBoundingClientRect();
+    const kids = [...s.children].map((c) => c.getBoundingClientRect());
+    const overlap = kids.some((a, i) => kids.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1));
+    const outside = kids.some((k) => k.right > box.right + 1 || k.left < box.left - 1);
+    const clipped = [...s.children].some((c) => c.scrollWidth > c.clientWidth + 1);
+    return { overlap, outside, clipped };
+  }));
+  check(seg.length > 0 && seg.every((x) => !x.overlap && !x.outside && !x.clipped), `a segmented control overflows at 160% text (${JSON.stringify(seg)})`);
+}, { width: 400, height: 800 });
+
 await run('Back on the Library does not throw in a browser', async (page) => {
   await page.evaluate(() => window.__lector.goBack());
   await page.waitForTimeout(200);
@@ -155,4 +323,4 @@ await browser.close();
 await close();
 const secs = ((Date.now() - t0) / 1000).toFixed(1);
 if (failures.length) { console.error(`regress FAILED (${secs} s)\n  ${failures.join('\n  ')}`); process.exit(1); }
-console.log(`regress ok: 9 scenarios, ${secs} s`);
+console.log(`regress ok: ${scenarios} scenarios, ${secs} s`);

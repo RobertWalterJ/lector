@@ -13,12 +13,13 @@ import { wordSpacingFor } from '../lib/prefs.js';
 import { takeHint } from '../lib/sheet-drag.js';
 import { skipLabel, skipSeconds } from '../lib/skip.js';
 import { speedButtonLabel, speedLabel } from '../lib/now-playing.js';
+import { STEP_LABEL } from '../lib/error-copy.js';
 
 /**
  * @param {{onBack: () => void, onQuick: () => void, onMore: () => void, onPlay: () => void, onPrev: () => void, onNext: () => void,
  *          onBuildOptions: (into: HTMLElement, collapse: () => void) => ({destroy: () => void, speedBlock?: HTMLElement} | null),
  *          onCover?: (px: number) => void,
- *          onSkip: (direction: -1 | 1) => void, onReturn: () => void, onRetry: () => void,
+ *          onSkip: (direction: -1 | 1) => void, onReturn: () => void, onRetry: () => void, onPickFile?: () => void, onPaste?: () => void,
  *          onSeek: (i: number) => void, previewFor: (i: number) => string,
  *          onPrevSection: () => void, onNextSection: () => void,
  *          onPageTap: (blockIndex: number, offset: number) => void, onPageBlank: () => void, onPageAway: (away: boolean) => void,
@@ -29,7 +30,7 @@ export function createReader(cb) {
   const source = h('div', { class: 'reader-source' });
   const title = h('div', { class: 'reader-title' });
   const backBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'Back to library' }, on: { click: () => cb.onBack() } }, icon('back', 24));
-  const aaBtn = h('button', { class: 'icon-btn aa-btn', attrs: { type: 'button', 'aria-label': 'Speed, text size and page colour' }, on: { click: () => cb.onQuick() } }, h('span', { attrs: { 'aria-hidden': 'true' }, text: 'Aa' }));
+  const aaBtn = h('button', { class: 'icon-btn aa-btn', attrs: { type: 'button', 'aria-label': 'Text size and page colour' }, on: { click: () => cb.onQuick() } }, h('span', { attrs: { 'aria-hidden': 'true' }, text: 'Aa' }));
   const moreBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': 'More options', 'aria-haspopup': 'dialog' }, on: { click: () => cb.onMore() } }, icon('more', 24));
 
   const reading = h('div', { class: 'reading', attrs: { tabindex: '-1', role: 'document', 'aria-label': 'Article text' } });
@@ -215,14 +216,15 @@ export function createReader(cb) {
     },
     /** True while the loading line (spinner) is showing. */
     get loading() { return !state.hidden && Boolean(state.querySelector('.spinner')); },
-    /** status: null | {kind: 'loading', site?, title?} | {kind: 'error', message, retry} */
+    /** status: null | {kind: 'loading', site?, title?} | {kind: 'error', title, message, icon, steps, retry} (see lib/error-copy.js) */
     setStatus(status) {
       state.replaceChildren();
       state.hidden = !status;
       area.classList.toggle('has-state', Boolean(status));
-      transport.classList.toggle('is-disabled', Boolean(status));
+      transport.classList.toggle('is-disabled', status?.kind === 'loading');
+      transport.hidden = status?.kind === 'error'; // nothing to play: no dead controls under an error
       if (status) panelCtl.close({ instant: true });
-      for (const b of [skipBack.btn, prevBtn, playBtn, nextBtn, skipFwd.btn, speedBtn, pullBtn, moreBtn]) b.disabled = Boolean(status);
+      for (const b of [skipBack.btn, prevBtn, playBtn, nextBtn, skipFwd.btn, speedBtn, pullBtn, moreBtn, aaBtn]) b.disabled = Boolean(status);
       if (status) { infoText = ''; info.textContent = ''; }
       if (!status) return;
       if (status.kind === 'loading') {
@@ -233,13 +235,17 @@ export function createReader(cb) {
         );
         state.setAttribute('role', 'status');
       } else {
+        // An error says what happened (title), why (reason) and what to do next (buttons). Back is always there.
         state.setAttribute('role', 'alert');
+        const go = { retry: () => cb.onRetry(), file: () => cb.onPickFile?.(), paste: () => cb.onPaste?.() };
+        const steps = (status.steps ?? []).filter((id) => go[id] && (id === 'retry' ? status.retry : true));
         state.append(
-          h('p', { class: 'state-title', text: status.message }),
+          h('span', { class: 'state-art', attrs: { 'aria-hidden': 'true' } }, icon(status.icon || 'alert', 30)),
+          h('p', { class: 'state-title', text: status.title || status.message }),
+          ...(status.title && status.message ? [h('p', { class: 'state-sub', text: status.message })] : []),
           h('div', { class: 'state-actions' },
-            h('button', { class: 'btn btn-secondary', attrs: { type: 'button' }, text: 'Back', on: { click: () => cb.onBack() } }),
-            status.retry ? h('button', { class: 'btn btn-primary', attrs: { type: 'button' }, text: 'Try again', on: { click: () => cb.onRetry() } }) : null,
-          ),
+            ...steps.map((id, i) => h('button', { class: `btn ${i === 0 ? 'btn-primary' : 'btn-secondary'}`, attrs: { type: 'button' }, text: STEP_LABEL[id], on: { click: go[id] } })),
+            h('button', { class: steps.length ? 'btn-text' : 'btn btn-secondary', attrs: { type: 'button' }, text: 'Back to library', on: { click: () => cb.onBack() } })),
         );
       }
     },

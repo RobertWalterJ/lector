@@ -4,7 +4,7 @@
 // Papers or Books and the other way round. The last choice is kept in localStorage.
 // Pure helpers only: the Library screen does the drawing. Stored reading states stay unread, reading
 // and finished (lib/collections.js); the words people see are in STATE_CHOICES.
-import { filterItems } from './history.js';
+import { filterItems, progressOf } from './history.js';
 
 export const FILTER_KEY = 'lector-library-filter';
 export const SCOPES = Object.freeze(['all', 'papers', 'books', 'shelves', 'shelf']);
@@ -61,8 +61,17 @@ export function saveSelection(sel, storage = globalThis.localStorage) {
   } catch { /* not remembered */ }
 }
 
-/** The reading state of an item. `recOf(item)` gives its shelf record or null; no record means not started. */
-export const stateOfItem = (item, recOf) => recOf(item)?.state ?? 'unread';
+/**
+ * The reading state of an item: finished when marked so; in progress only when it was started and not finished
+ * (it has a place beyond the first sentence); otherwise not started. Opening an item and leaving at once does not
+ * start it, and "Mark as not started" wins over any place saved. `recOf(item)` gives its shelf record or null.
+ */
+export function stateOfItem(item, recOf) {
+  const st = recOf(item)?.state;
+  if (st === 'finished') return 'finished';
+  if (st === 'unread') return 'unread';
+  return progressOf(item) > 0 ? 'reading' : 'unread';
+}
 
 /** Items that belong to the chosen type or shelf, before any reading-state filter. The overview shows everything. */
 export function applyScope(items, sel, recOf) {

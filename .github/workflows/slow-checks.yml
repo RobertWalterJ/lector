@@ -1,0 +1,141 @@
+# The slower guards, kept out of the build so a push stays fast: full robustness check, fuzzing at 2000 runs per
+# property, benchmarks with a regression check, coverage and a mutation sample. Every job is non-blocking
+# (continue-on-error): read the results in the run summary and the uploaded artifacts. Weekly, and on demand.
+name: Slow checks
+
+on:
+  schedule:
+    - cron: "37 3 * * 0" # Sundays
+  workflow_dispatch:
+    inputs:
+      mutation:
+        description: Also run the Stryker mutation sample (about 10 minutes)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Full check (verify, mobile build, regress, recovery, torture, perf, monkey)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - run: |
+          npm ci --ignore-scripts
+          npm --prefix mobile ci --ignore-scripts
+          npx playwright install --with-deps chromium
+      - run: npm run check
+
+  fuzz:
+    name: Fuzzing (fast-check, 2000 runs per property)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: FUZZ_RUNS=2000 npm run fuzz
+      - name: Coverage-guided fuzzing (Jazzer.js, 30 seconds per target)
+        run: |
+          npm i --no-save @jazzer.js/core
+          npm run fuzz:coverage -- 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: jazzer-crashes
+          path: reports/jazzer/crash-*
+          if-no-files-found: ignore
+
+  bench:
+    name: Benchmarks and regression check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+      - run: npm run bench
+      - name: Compare with the committed baseline (generous tolerance; GitHub runners are noisier than a laptop)
+        run: node scripts/bench-compare.mjs --tolerance 3
+      - run: cat test/bench/results/latest.md >> "$GITHUB_STEP_SUMMARY"
+        if: always()
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench-results
+          path: test/bench/results/
+          retention-days: 30
+
+  quality:
+    name: Coverage, complexity, lines of code
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run coverage
+      - run: node scripts/complexity.mjs --top 15
+      - run: node scripts/loc.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 14
+
+  mutation:
+    name: Mutation testing sample (Stryker)
+    if: github.event_name == 'schedule' || inputs.mutation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run mutation
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutation-report
+          path: reports/mutation/
+          retention-days: 14

@@ -5,7 +5,7 @@ import { LIMITS } from '../constants.js';
 import { breakLongWords } from '../documents/limits.js';
 
 // Zero-width, soft hyphen and bidirectional control characters.
-const INVISIBLE = /[­​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
+const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
 
 // Control characters (NUL, bell, escape, DEL and the C1 range) and the Unicode "tag" characters that can
 // carry hidden text. They are never speech and never layout.

@@ -76,7 +76,7 @@ function hardSplit(text, limit, count) {
   while (count(rest) > limit) {
     let cut = Math.min(limit, rest.length);
     while (cut > 1 && count(rest.slice(0, cut)) > limit) cut = Math.floor(cut * 0.9);
-    const space = rest.lastIndexOf(' ', cut);
+    const space = rest.lastIndexOf(' ', cut - 1); // cut - 1: the piece keeps its space, so it must still fit the limit
     if (space > cut * 0.5) cut = space + 1;
     else cut = clusterSafeCut(rest, cut);
     out.push(rest.slice(0, cut));

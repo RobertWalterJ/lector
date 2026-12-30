@@ -110,7 +110,7 @@ export function openShareSheet(o) {
       const make = (ic, label, detail, kind, needsPhone) => h('li', {}, h('button', {
         class: 'action-row', attrs: { type: 'button', disabled: needsPhone && !o.exportsOn, 'data-make': kind }, on: { click: go(kind) } },
       h('span', { class: 'action-icon' }, icon(ic, 22)),
-      h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: label }), h('span', { class: 'action-detail', text: needsPhone && !o.exportsOn ? 'Made on the phone, so it works in the Android app.' : detail })),
+      h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: label }), h('span', { class: 'action-detail', text: needsPhone && !o.exportsOn ? 'Needs the Android app.' : detail })),
       h('span', { class: 'action-chev' }, icon('chevron', 20))));
 
       body.append(

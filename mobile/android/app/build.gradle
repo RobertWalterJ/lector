@@ -15,7 +15,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         // CI passes the run number so each build installs over the last one.
         versionCode((System.getenv("LECTOR_VERSION_CODE") ?: "1") as Integer)
-        versionName "0.9.2"
+        versionName "0.9.3"
         // The neural voices ship arm64-v8a only (every current phone). The sherpa-onnx AAR carries four
         // ABIs (about 150 MB of native libraries); this keeps just the one, and drops x86 emulators.
         ndk {
@@ -29,8 +29,9 @@ android {
         }
     }
     signingConfigs {
-        // A fixed debug key kept in the (private) repository, so a new build installs over the
-        // previous one instead of Android refusing it as a different app. Debug builds only.
+        // A fixed, public debug key (the standard "android" password), so one debug build installs
+        // over the previous one. Debug builds only: releases are signed with a key that lives only in
+        // a repository secret, so this key cannot be used to make an update for an installed release.
         debug {
             storeFile file("lector-debug.keystore")
             storePassword "android"

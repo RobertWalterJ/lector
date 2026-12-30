@@ -19,6 +19,7 @@ const LOADING_GIVE_UP_MS = 20000;
  *   voices?: (() => Promise<object[]>) | null, getVoiceId?: () => string, onVoice?: (id: string) => void,
  *   onMoreVoices?: () => void, sleepLabel?: string, onSleep?: () => void, isPlaying?: () => boolean,
  *   onVoiceStatus?: (fn: (e: {voiceId: string, loading: boolean}) => void) => () => void,
+ *   upNextLabel?: string, onUpNext?: () => void,
  *   keepScreenOn?: boolean, onKeepScreenOn?: (on: boolean) => void}} o
  *   `voices` is null when the reader cannot list voices (a browser preview); the Voice part is then left out.
  *   `onVoiceStatus` subscribes to "the voice has started to be heard" so the spinner can end; it returns an unsubscribe.
@@ -150,6 +151,14 @@ export function buildPlaybackOptions(body, o) {
     body.append(h('button', { class: 'np-row', attrs: { type: 'button' }, on: { click: () => { api.close(); o.onSleep(); } } },
       h('span', { class: 'np-row-ic', attrs: { 'aria-hidden': 'true' } }, icon('timer', 22)),
       h('span', { class: 'np-row-text' }, h('span', { class: 'voice-label', text: 'Sleep timer' }), h('span', { class: 'voice-detail', text: o.sleepLabel || 'Off' })),
+      h('span', { class: 'np-row-go', attrs: { 'aria-hidden': 'true' } }, icon('chevron', 20))));
+  }
+
+  // ---- Up next (opens the list)
+  if (o.onUpNext) {
+    body.append(h('button', { class: 'np-row', attrs: { type: 'button' }, on: { click: () => { api.close(); o.onUpNext(); } } },
+      h('span', { class: 'np-row-ic', attrs: { 'aria-hidden': 'true' } }, icon('queue', 22)),
+      h('span', { class: 'np-row-text' }, h('span', { class: 'voice-label', text: 'Up next' }), h('span', { class: 'voice-detail', text: o.upNextLabel || 'Nothing queued' })),
       h('span', { class: 'np-row-go', attrs: { 'aria-hidden': 'true' } }, icon('chevron', 20))));
   }
 

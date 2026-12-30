@@ -7,7 +7,8 @@ import { openSheet } from './sheet.js';
 import { switchControl } from './controls.js';
 
 /**
- * @param {{title: string, intro?: string, items: Array<{icon?: string, label: string, detail?: string, danger?: boolean, disabled?: boolean,
+ * A `{heading}` item starts a labelled group; an item with `separated` has space and a rule above it (the destructive row).
+ * @param {{title: string, intro?: string, items: Array<{heading?: string, separated?: boolean, icon?: string, label: string, detail?: string, danger?: boolean, disabled?: boolean,
  *   onSelect?: () => void, keepOpen?: boolean, checked?: boolean, switch?: {value: boolean, onChange: (v: boolean) => void}}>, radio?: boolean}} o
  */
 export function openActionList({ title, intro = '', items, radio = false }) {
@@ -18,9 +19,13 @@ export function openActionList({ title, intro = '', items, radio = false }) {
       if (intro) body.append(h('p', { class: 'sheet-text', text: intro }));
       const list = h('ul', { class: 'action-list', attrs: radio ? { role: 'radiogroup', 'aria-label': title } : {} });
       for (const it of items) {
+        if (it.heading) {
+          list.append(h('li', { class: 'action-group', attrs: { role: 'presentation' } }, h('span', { class: 'label', text: it.heading })));
+          continue;
+        }
         if (it.switch) {
           const sw = switchControl({ label: it.label, value: it.switch.value, onChange: it.switch.onChange });
-          list.append(h('li', {}, h('div', { class: 'action-row' },
+          list.append(h('li', { class: it.separated ? 'is-separated' : '' }, h('div', { class: 'action-row' },
             it.icon ? h('span', { class: 'action-icon' }, icon(it.icon, 22)) : null,
             h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: it.label }), it.detail ? h('span', { class: 'action-detail', text: it.detail }) : null),
             sw)));
@@ -34,7 +39,7 @@ export function openActionList({ title, intro = '', items, radio = false }) {
         it.icon ? h('span', { class: 'action-icon' }, icon(it.icon, 22)) : null,
         h('span', { class: 'action-text' }, h('span', { class: 'action-label', text: it.label }), it.detail ? h('span', { class: 'action-detail', text: it.detail }) : null),
         radio && it.checked ? h('span', { class: 'action-check' }, icon('check', 22)) : null);
-        list.append(h('li', {}, btn));
+        list.append(h('li', { class: it.separated ? 'is-separated' : '' }, btn));
       }
       body.append(list);
     },

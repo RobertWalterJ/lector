@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, it, expect } from 'vitest';
 import {
-  FILTER_KEY, STATE_CHOICES, stateLabel, normalizeSelection, pickScope, pickState, loadSelection, saveSelection,
+  FILTER_KEY, STATE_CHOICES, stateOfItem, stateLabel, normalizeSelection, pickScope, pickState, loadSelection, saveSelection,
   applyScope, applySelection, stateCounts, fanItems, shelfStats, shelfSummary, playAllIds, countLine, itemsText,
 } from '../mobile/web/lib/library-filter.js';
 
@@ -11,7 +11,7 @@ const memory = () => {
 };
 
 const items = [
-  { id: 'a', kind: 'url', title: 'A', sentences: 10 },
+  { id: 'a', kind: 'url', title: 'A', sentences: 10, position: 4 },
   { id: 'b', kind: 'document', title: 'B', sentences: 9000, cover: 'data:image/png;base64,AA' },
   { id: 'c', kind: 'text', title: 'C', sentences: 3 },
   { id: 'd', kind: 'document', title: 'D', sentences: 40, cover: 'data:image/png;base64,BB' },
@@ -67,6 +67,26 @@ describe('the library filter choice', () => {
     expect(st.getItem(FILTER_KEY)).toBeNull(); // the plain view is not stored
     st.setItem(FILTER_KEY, '{nope');
     expect(loadSelection(st).scope).toBe('all');
+  });
+});
+
+describe('which state an item is in', () => {
+  const rec = (state) => () => (state ? { state, collections: [] } : null);
+  it('counts In progress only for items that were started and not finished', () => {
+    expect(stateOfItem({ sentences: 10, position: 4 }, rec('reading'))).toBe('reading');
+    // opened and left at once: the shelf record says reading, but nothing has been read
+    expect(stateOfItem({ sentences: 10, position: 0 }, rec('reading'))).toBe('unread');
+    expect(stateOfItem({ sentences: 10, position: 4 }, rec(null))).toBe('reading');
+    expect(stateOfItem({ sentences: 10, position: 0 }, rec(null))).toBe('unread');
+  });
+  it('lets Finished and Mark as not started win over the place', () => {
+    expect(stateOfItem({ sentences: 10, position: 9 }, rec('finished'))).toBe('finished');
+    expect(stateOfItem({ sentences: 10, position: 0 }, rec('finished'))).toBe('finished');
+    expect(stateOfItem({ sentences: 10, position: 6 }, rec('unread'))).toBe('unread');
+  });
+  it('does not count three never-started items as in progress', () => {
+    const three = [1, 2, 3].map((n) => ({ id: `n${n}`, sentences: 20, position: 0 }));
+    expect(stateCounts(three, rec('reading'))).toEqual({ '': 3, unread: 3, reading: 0, finished: 0 });
   });
 });
 

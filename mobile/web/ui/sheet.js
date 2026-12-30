@@ -36,12 +36,13 @@ const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').match
 /**
  * @param {{title: string, small?: boolean, build: (body: HTMLElement, api: object) => void, onClose?: () => void,
  *   interactive?: boolean, manual?: boolean}} o
- *   `interactive`: the grab handle and the title bar can be dragged down to close, following the finger.
+ *   `interactive` (default true): the grab handle and the title bar can be dragged down to close, following the
+ *   finger. Every sheet shows a grab handle, so every sheet honours it; pass false only for a sheet with no handle.
  *   `manual`: the sheet is mounted closed and does not open by itself; the caller drives it with
  *   api.setProgress(0..1) while a finger pulls, then api.release(open, velocity). Implies interactive.
  *   The api also has height() (pixels).
  */
-export function openSheet({ title, small = false, build, onClose, interactive = false, manual = false }) {
+export function openSheet({ title, small = false, build, onClose, interactive = true, manual = false }) {
   if (manual) interactive = true;
   const root = document.getElementById('sheet-root');
   const opener = document.activeElement;

@@ -6,3 +6,10 @@ dist/
 .env
 .env.*
 test/hostile/out/
+
+# Quality tooling output
+coverage/
+reports/
+.stryker-tmp/
+test/bench/results/
+!test/bench/results/.gitkeep

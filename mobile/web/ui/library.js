@@ -9,6 +9,8 @@ import { createMiniPlayer } from './mini-player.js';
 import { openPopover } from './popover.js';
 import { itemTile, kindLabel } from './tile.js';
 import { totalMinutes, formatListen, formatListenLong } from '../lib/listen-time.js';
+import { itemMeta, progressSpoken } from '../lib/item-meta.js';
+import { FIRST_RUN_STEPS, SAMPLE_TITLE } from '../lib/first-run.js';
 import {
   STATE_CHOICES, stateLabel, loadSelection, saveSelection, normalizeSelection, pickScope, pickState, applyScope, applySelection,
   stateCounts, stateOfItem, fanItems, shelfStats, shelfSummary, itemsText, playAllIds, countLine,
@@ -38,7 +40,9 @@ const EMPTY_FILTER = {
  *   onSort: (sort: string) => void, onMini: {onToggle: () => void, onOpen: () => void, onClose: () => void},
  *   onShelve?: (ids: string[]) => void, onNewShelf?: () => void, onManageShelf?: (id: string) => void,
  *   onPlayShelf?: (ids: string[], name: string) => void, onSetState?: (ids: string[], state: string) => void,
- *   onQueue?: (ids: string[], where: 'next' | 'end') => void, onUnqueue?: (id: string) => void, onOpenQueue?: () => void }} cb
+ *   onQueue?: (ids: string[], where: 'next' | 'end') => void, onUnqueue?: (id: string) => void, onOpenQueue?: () => void,
+ *   onSample?: () => void, onPaste?: () => void, onFile?: () => void, onVoices?: () => void }} cb
+ *   The empty Library (first run) shows the sample, paste, file and natural voices buttons it is given.
  *   The shelf callbacks are optional: without them the shelf chips and the Shelves view are not shown. The
  *   Up next callbacks are optional too: onQueue adds items to Up next (at the front or the end); onOpenQueue opens its list.
  */
@@ -297,6 +301,7 @@ export function createLibrary(cb) {
     paintContinue();
     paintOverview(overview);
     empty.hidden = overview || shown.length > 0;
+    if (empty.hidden) empty.replaceChildren(); // the first-run steps go once there is something to read
     tools.hidden = !items.length;
     list.hidden = overview || !shown.length;
     toolsRight.hidden = overview || !shown.length;
@@ -318,12 +323,9 @@ export function createLibrary(cb) {
 
   function paintEmpty(shelf) {
     empty.replaceChildren();
+    empty.classList.toggle('is-first', !items.length);
     if (!items.length) {
-      empty.append(
-        h('p', { class: 'empty-title', text: 'Nothing here yet.' }),
-        h('p', { class: 'empty-sub', text: 'Pages, documents, books and text will wait here.' }),
-        h('p', { class: 'empty-sub', text: 'Tap Add, or share a page from Chrome.' }),
-      );
+      empty.append(...firstRun());
     } else if (query) {
       empty.append(h('p', { class: 'empty-title', text: 'No matches.' }), h('p', { class: 'empty-sub', text: `Nothing in your library matches "${query.trim()}".` }));
     } else if (sel.state) {
@@ -339,6 +341,35 @@ export function createLibrary(cb) {
     } else {
       empty.append(h('p', { class: 'empty-sub', text: EMPTY_FILTER[sel.scope] ?? '' }));
     }
+  }
+
+  /**
+   * The empty Library teaches the one loop: get something in, press play. Three ways in, one sample to hear at once,
+   * and a pointer to natural voices. It goes by itself as soon as the Library has an item.
+   */
+  function firstRun() {
+    const steps = FIRST_RUN_STEPS.map((st) => {
+      const fn = st.action ? cb[st.action] : null;
+      const body = [
+        h('span', { class: 'fr-ic', attrs: { 'aria-hidden': 'true' } }, icon(st.icon, 22)),
+        h('span', { class: 'fr-text' }, h('span', { class: 'fr-title', text: st.title }), h('span', { class: 'fr-sub', text: st.text })),
+        fn ? h('span', { class: 'fr-go', attrs: { 'aria-hidden': 'true' } }, icon('chevron', 20)) : null,
+      ].filter(Boolean);
+      return fn
+        ? h('li', {}, h('button', { class: 'fr-step', attrs: { type: 'button' }, on: { click: () => { haptic(6); fn(); } } }, ...body))
+        : h('li', {}, h('div', { class: 'fr-step is-info' }, ...body));
+    });
+    return [
+      h('span', { class: 'fr-art', attrs: { 'aria-hidden': 'true' } }, icon('headphones', 34)),
+      h('h2', { class: 'empty-title', text: 'Listen to anything you can read' }),
+      h('p', { class: 'empty-sub', text: 'Get a page, a PDF or some text into Lector, then press play.' }),
+      cb.onSample ? h('button', { class: 'btn btn-primary fr-sample', attrs: { type: 'button' }, on: { click: () => { haptic(6); cb.onSample(); } } }, icon('play', 20), h('span', { text: SAMPLE_TITLE })) : null,
+      h('ol', { class: 'fr-steps', attrs: { 'aria-label': 'Ways to add something' } }, ...steps),
+      cb.onVoices ? h('button', { class: 'fr-voices', attrs: { type: 'button' }, on: { click: () => cb.onVoices() } },
+        h('span', { class: 'fr-ic', attrs: { 'aria-hidden': 'true' } }, icon('speaker', 22)),
+        h('span', { class: 'fr-text' }, h('span', { class: 'fr-title', text: 'Try a natural voice' }), h('span', { class: 'fr-sub', text: 'Sounds more like a person. Downloads once, then works offline. Wi-Fi is best.' })),
+        h('span', { class: 'fr-go', attrs: { 'aria-hidden': 'true' } }, icon('chevron', 20))) : null,
+    ].filter(Boolean);
   }
 
   /** The strip above a shelf's items: its colour, name and count, an edit button and Play all. */
@@ -423,14 +454,14 @@ export function createLibrary(cb) {
     svg.append(mk('ring-bg'), arc);
     return svg;
   }
-  const metaOf = (it) => [it.kind === 'text' ? 'Pasted text' : it.source, stateOf(it) === 'finished' ? 'Finished' : relativeDay(it.openedAt)].filter(Boolean).join(' · ');
+  const metaOf = (it) => itemMeta(it, stateOf(it), rate);
   const pctOf = (it) => Math.round((it.progress ?? 0) * 100);
 
   function continueCard(it, queued = []) {
     const pct = pctOf(it);
     return h('div', { class: 'continue' },
       h('div', { class: 'continue-main' },
-        h('button', { class: 'continue-open', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Continue reading ${it.title || 'Untitled'}, ${pct} percent read` }, on: { click: () => cb.onOpen(it.id) } },
+        h('button', { class: 'continue-open', data: { sound: 'none' }, attrs: { type: 'button', 'aria-label': `Continue reading ${it.title || 'Untitled'}, ${progressSpoken(it, stateOf(it), rate)}` }, on: { click: () => cb.onOpen(it.id) } },
           h('span', { class: 'label', text: 'Continue' }),
           h('span', { class: 'continue-title', text: it.title || 'Untitled' }),
           h('span', { class: 'continue-meta', text: metaOf(it) }),
@@ -499,7 +530,7 @@ export function createLibrary(cb) {
     h('span', { class: 'lib-text' },
       h('span', { class: 'lib-title', text: title }),
       h('span', { class: 'lib-meta', text: metaOf(it) }),
-      pct > 0 ? h('span', { class: 'visually-hidden', text: `${pct} percent read` }) : null),
+      h('span', { class: 'visually-hidden', text: `. ${progressSpoken(it, stateOf(it), rate)}` })),
     pct > 0 ? ring(it.progress) : null);
     const bg = h('span', { class: 'swipe-bg', attrs: { 'aria-hidden': 'true' } }, icon('trash', 22), h('span', { text: 'Remove' }));
     const line = h('div', { class: 'lib-line' }, main, selecting ? null : moreButton(it, 'row-more'));

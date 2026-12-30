@@ -27,6 +27,13 @@ export function installErrorCopy(e) {
   return "That voice couldn't be downloaded. Check your connection and try again.";
 }
 
+/** What to tell someone before a download: how big it is, that it is heard after, and that Wi-Fi is kinder. */
+export function downloadNote(v) {
+  const size = sizeLabel(v?.sizeMB);
+  const big = Number(v?.sizeMB) >= 100;
+  return `${size ? `A ${size} download. ` : ''}You can hear a sample once it is on this phone.${big ? ' Wi-Fi is best.' : ''}`;
+}
+
 /** "99 MB", "1.2 GB". */
 export function sizeLabel(mb) {
   const n = Number(mb);
@@ -127,7 +134,10 @@ export function openVoicesSheet(o) {
             h('button', { class: 'btn-text voice2-remove', attrs: { type: 'button', 'aria-label': `Remove ${v.name}, frees ${sizeLabel(v.sizeMB)}` }, text: `Remove (${sizeLabel(v.sizeMB)})`, on: { click: () => remove(v) } }),
           ].filter(Boolean)); // append() would print a null as the word "null"
         } else {
-          actions.append(h('button', { class: 'btn btn-primary voice2-btn', attrs: { type: 'button', 'aria-label': `Download ${v.name}, ${sizeLabel(v.sizeMB)}` }, on: { click: () => install(v) } }, icon('upload', 18), h('span', { text: `Download ${sizeLabel(v.sizeMB)}` })));
+          // No sample ships with the app, so say plainly that it can be heard after the download, and how big that is.
+          actions.append(
+            h('p', { class: 'voice2-note', text: downloadNote(v) }),
+            h('button', { class: 'btn btn-secondary voice2-btn', attrs: { type: 'button', 'aria-label': `Download ${v.name}, ${sizeLabel(v.sizeMB)}` }, on: { click: () => install(v) } }, icon('download', 18), h('span', { text: `Download ${sizeLabel(v.sizeMB)}` })));
         }
         return row;
       }

@@ -40,7 +40,7 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
 }
 .icon-btn:active:not(:disabled) { background: color-mix(in srgb, var(--ink-900) 10%, transparent); }
 .icon-btn:disabled { opacity: .35; }
-.aa-btn { font-size: 20px; font-weight: 700; letter-spacing: 0; }
+.aa-btn { width: auto; padding: 0 6px; font-size: 20px; font-weight: 700; letter-spacing: 0; }
 
 .btn {
   min-height: 56px; padding: 0 24px; border: 2px solid var(--ink-900); border-radius: var(--r-control);
@@ -238,9 +238,8 @@ h2.block, h3.block, h4.block, h5.block, h6.block { font-size: 1.15em; font-weigh
 .voice-more { margin: 4px 0 0; }
 .pad { padding: 14px; margin: 0; }
 
-.segmented { display: flex; border: 2px solid var(--ink-900); border-radius: var(--r-control); overflow: hidden; background: var(--surface); }
-.seg { flex: 1; min-width: 0; min-height: 52px; padding: 0 4px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 0; background: none; font-weight: 700; font-size: 16px; font-variant-numeric: tabular-nums; }
-.seg + .seg { border-left: 1px solid var(--ink-900); }
+.segmented { display: flex; flex-wrap: wrap; gap: 1px; border: 2px solid var(--ink-900); border-radius: var(--r-control); overflow: hidden; background: var(--ink-900); }
+.seg { flex: 1 1 0; min-width: max-content; min-height: 52px; padding: 0 8px; background: var(--surface); display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 0; font-weight: 700; font-size: 16px; font-variant-numeric: tabular-nums; }
 .seg[aria-checked="true"] { background: var(--ink-900); color: var(--on-ink); }
 .seg:focus-visible { outline-offset: -5px; outline-color: var(--accent); }
 .seg[aria-checked="true"]:focus-visible { outline-color: var(--on-ink); }
@@ -897,7 +896,8 @@ input, select, textarea { min-width: 0; max-width: 100%; }
   85% { opacity: 0; transform: translateY(-9px); }
   100% { opacity: 0; transform: translateY(-9px); }
 }
-.sheet-drag-zone { flex: none; touch-action: none; }
+.sheet-drag-zone { flex: none; touch-action: none; cursor: grab; }
+.sheet-drag-zone:active { cursor: grabbing; }
 .sheet-interactive .sheet-grab { margin-top: 12px; margin-bottom: 4px; }
 .np-spinner { flex: none; width: 22px; height: 22px; margin-right: 1px; border-radius: 50%; border: 3px solid var(--border); border-top-color: var(--accent); animation: spin 800ms linear infinite; }
 .transport-extra .voice-row.is-loading { background: var(--panel); }
@@ -936,4 +936,93 @@ input, select, textarea { min-width: 0; max-width: 100%; }
 .pull-handle { margin-bottom: 4px; }
 @media (prefers-reduced-motion: reduce) {
   .transport.is-expanding .transport-panel { will-change: auto; }
+}
+
+
+/* ---- 0.9.3: first run, error states, Settings pages, the More menu --------------------------------------- */
+.transport[hidden] { display: none; }
+
+/* First run: the empty Library teaches the loop. */
+.empty.is-first { padding-top: 28px; }
+.fr-art { display: inline-grid; place-items: center; width: 72px; height: 72px; margin-bottom: 14px; border-radius: 50%; background: var(--lamp); color: var(--ink-900); box-shadow: 0 3px 0 0 var(--ink-300); }
+.fr-sample { margin: 18px auto 6px; gap: 10px; max-width: 100%; }
+.fr-steps { list-style: none; margin: 18px 0 0; padding: 0; display: grid; gap: 8px; text-align: left; }
+.fr-step, .fr-voices { width: 100%; min-height: 56px; display: flex; align-items: center; gap: 14px; padding: 10px 14px; border: 0; border-radius: var(--r-panel); background: var(--panel); text-align: left; color: var(--ink-900); }
+.fr-step.is-info { background: transparent; border: 1px dashed var(--ink-300); }
+button.fr-step:active, .fr-voices:active { background: color-mix(in srgb, var(--ink-900) 8%, var(--panel)); }
+.fr-voices { margin-top: 14px; }
+.fr-ic { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.fr-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.fr-title { font-size: 16px; font-weight: 600; }
+.fr-sub { font-size: 14px; color: var(--ink-600); line-height: 1.35; }
+.fr-go { flex: none; color: var(--ink-600); display: grid; }
+.empty.is-first .empty-title { margin-top: 4px; }
+
+/* Errors: an icon, what happened, why, and what to do next. */
+.state-art { display: grid; place-items: center; width: 64px; height: 64px; margin-bottom: 8px; border-radius: 50%; background: var(--panel); color: var(--ink-600); border: 2px solid var(--border); }
+.reader-state .state-sub { max-width: 24em; line-height: 1.45; }
+.state-actions { flex-direction: column; align-items: stretch; width: 100%; max-width: 320px; gap: 10px; }
+.state-actions .btn { min-width: 0; width: 100%; }
+.state-actions .btn-text { align-self: center; }
+
+/* Grouped action list (the More menu). */
+.action-group { padding: 18px 4px 6px; border-bottom: 0; }
+.action-group .label { margin: 0; }
+.action-list > li.action-group { border-bottom: 0; }
+.action-list > li.is-separated { margin-top: 18px; border-top: 1px solid var(--border); }
+
+/* Settings: a short list of pages. */
+.set-pages { margin-top: 12px; }
+.set-pages .row-card .action-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.screen-settings .row-card { margin-bottom: 10px; }
+.settings-scroll > .column > .row-card:first-child, .settings-scroll > .column > .preview { margin-top: 12px; }
+.set-variant { padding: 10px 0; }
+
+/* Time left on library rows can run long at large text: let the line wrap to two. */
+.lib-meta { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.lib-scroll { padding-bottom: calc(120px + var(--safe-b)); }
+
+/* ---- Layout that holds at large text, a narrow window and in landscape ----------------------------------- */
+.transport { container-type: inline-size; container-name: tp; }
+.play-btn { flex: none; aspect-ratio: 1; }
+.transport-skip, .transport-time { flex: none; }
+.np-chips { flex-wrap: wrap; }
+.np-chip { flex: 1 1 52px; min-width: 52px; }
+.np-readout { overflow: hidden; }
+.reader-title, .reader-source { min-width: 0; }
+
+@container tp (max-width: 339px) {
+  .transport-main { gap: 2px; }
+  .np-readout { font-size: 40px; line-height: 44px; }
+  .np-step { width: 48px; height: 48px; }
+}
+@container tp (max-width: 303px) {
+  /* Too narrow for five buttons: the 10-second skips step aside, the sentence skips and play stay. */
+  .transport-time { display: none; }
+  .transport-head { padding-left: 8px; padding-right: 8px; }
+  .np-content { padding-left: 12px; padding-right: 12px; }
+}
+@container tp (max-width: 259px) {
+  .transport-main { gap: 0; }
+  .transport-meta .transport-info { display: none; }
+  .transport-meta { justify-content: center; }
+  .np-readout { font-size: 28px; line-height: 32px; }
+  .np-speed { gap: 4px; }
+}
+
+/* Landscape on a phone: one slim player row, so most of the screen is text. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .transport-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: 'handle handle handle' 'row scrub meta'; align-items: center; column-gap: 14px; padding-bottom: calc(6px + var(--safe-b)); }
+  .transport.is-open .transport-head { padding-bottom: 6px; }
+  .pull-handle { grid-area: handle; height: 22px; margin: 0 auto; }
+  .pull-bar { top: 7px; }
+  .pull-hint { display: none; }
+  .transport-row { grid-area: row; }
+  .scrubber { grid-area: scrub; margin: 0; }
+  .transport-meta { grid-area: meta; min-height: 48px; max-width: 42vw; gap: 4px; }
+  .transport-meta .transport-info { max-width: 24vw; }
+  .play-btn { width: 56px; height: 56px; }
+  .play-btn svg { width: 28px; height: 28px; }
+  .reader-bar { min-height: calc(48px + var(--safe-t)); }
+  .reader-source { display: none; }
 }

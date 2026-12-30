@@ -338,7 +338,7 @@ export function layout(rawPages) {
     if (b.kind === 'para') {
       if (inRefs) b.kind = 'reference';
       // Contents pages: dotted leaders running to a page number.
-      else if (/(\.\s?){5,}\s*[\divx]+\s*$/i.test(b.text) || /(\.\s?){5,}\s*[\divx]+\s/i.test(b.text)) b.kind = 'contents';
+      else if (/(\.\s?){5,40}\s*[\divx]+\s*$/i.test(b.text) || /(\.\s?){5,40}\s*[\divx]+\s/i.test(b.text)) b.kind = 'contents';
       // Text that is mostly outside the Latin alphabet in an English document:
       // either another language or a font with no text mapping (the Chinese
       // abstract in the Post-studentification paper came out as noise).

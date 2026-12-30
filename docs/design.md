@@ -8,7 +8,7 @@ The tokens below are defined once, in `src/constants.js` (shared) and `mobile/we
 2. **The text is the interface.** The reading surface takes the space; controls stay small and in the same place. Nothing moves or competes with the words while reading.
 3. **The highlight is the signature.** The moving sentence band is the one distinctive element. Everything else is calm so the eye can follow it. Colour means something: blue is for actions and the word cursor, the lamp only ever means "being read now".
 4. **Plain words.** No technical vocabulary where a reader can see it: "Natural voice", not "model"; "Downloading", not "fetching weights".
-5. **Progressive disclosure.** Play, pause and skip first. Speed, voice and display are one tap away. The rest is in Settings.
+5. **Progressive disclosure.** Play, pause and skip first. Speed, voice, sleep timer and Up next are in the pulled-up player; page colour and text size are under Aa. The rest is in Settings, as six short pages.
 6. **Never lose the reader's place.** Every interruption has a one-tap way back to the sentence being read, and the place survives the app being killed.
 7. **Errors give direction.** Say what happened and offer the next action as a button. No apologies, no dead ends.
 8. **Accessible by construction.** WCAG 2.2 AA is the floor. One hero per screen, space as structure (sections are separated by space and a small label, not boxes), and short one-line guidance instead of paragraphs.
@@ -54,7 +54,7 @@ Atkinson Hyperlegible Next (SIL OFL, bundled, variable weight) for the interface
 
 - **Play button:** states idle, preparing (progress ring), playing, paused, error (outline only; the banner explains).
 - **Transport bar:** previous and next sentence, speed chip, voice, display, contents.
-- **Segmented control** for speed and page colour; **detent scale** (tap or drag across segments, `role="slider"`) for text size and spacing; **switch** for settings; **rows** at least 56 px with a hairline and no box.
+- **Segmented control** for page colour, skip and pause (it wraps when its labels no longer fit); speed is chips, a slider and steps in the player; **detent scale** (tap or drag across segments, `role="slider"`) for text size and spacing; **switch** for settings; **rows** at least 56 px with a hairline and no box.
 - **Progress line:** a slider; arrow keys move by sentence, Page keys by paragraph.
 - **Back to reading pill:** appears when the current sentence scrolls out of view; auto-scroll pauses while it is visible.
 - **Banners:** inline, one at a time, at most two actions. **Toasts:** four seconds, one action, never for errors.

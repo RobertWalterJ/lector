@@ -30,6 +30,9 @@ import { ArticleError, fetchArticle, hostOf } from './lib/article.js';
 import { interpretShared, isPlayBooksShare, firstWords } from './lib/shared-input.js';
 import { openFileBytes, DocumentError, typeLabel } from './lib/documents.js';
 import { createHistory, progressOf } from './lib/history.js';
+import { describeError } from './lib/error-copy.js';
+import { SAMPLE_TEXT as FIRST_RUN_TEXT, SAMPLE_TITLE } from './lib/first-run.js';
+import { moreMenuItems } from './lib/more-menu.js';
 import { tidy, forgetItem } from './lib/tidy.js';
 import { recentShortcuts, trimLabel } from './lib/shortcuts.js';
 import { effectivePrefs, loadPrefs, updatePrefs } from './lib/prefs.js';
@@ -217,6 +220,11 @@ const library = createLibrary({
   onOpenQueue: () => openQueue(),
   onNewShelf: () => newShelf(),
   onManageShelf: (id) => manageShelf(id),
+  // The empty Library (first run): a sample to hear at once, the two other ways in, and natural voices.
+  onSample: () => openSample(),
+  onPaste: () => openAdd(),
+  onFile: () => pickFile(),
+  onVoices: native ? () => openVoices() : null,
 });
 
 const reader = createReader({
@@ -251,6 +259,8 @@ const reader = createReader({
   onSkip: (dir) => skipBy(dir),
   onReturn: () => (reader.mode === 'pages' ? reader.pages.returnToCurrent() : reader.mode === 'book' ? reader.book.returnToCurrent() : surface.returnToCurrent()),
   onRetry: () => retryFn?.(),
+  onPickFile: () => pickFile(),
+  onPaste: () => openAdd(),
   onSeek: (i) => seekFromBar(i),
   previewFor: (i) => whereIs(i),
   loadBook: () => loadBookLib(),
@@ -618,6 +628,12 @@ async function startReadingCore({ id, kind, url = '', title, source, blocks, not
  * Starts reading, and whatever goes wrong ends on a screen that works: a plain sentence and a way back, never a blank or
  * half-built reader. `token` names this open; a newer open makes it step aside quietly.
  */
+/** The built-in sample: a short text that shows the lamp and says how to get things in. It becomes a normal library item. */
+function openSample() {
+  const { blocks } = textBlocks(FIRST_RUN_TEXT);
+  return startReading({ kind: 'text', title: SAMPLE_TITLE, source: '', blocks, autoplay: true });
+}
+
 async function startReading(o) {
   const token = o.token ?? ++openToken;
   try {
@@ -687,7 +703,7 @@ async function openRecentCore(id, { fromStart, token }) {
   if (token !== openToken) return;
   if (!item) return refreshLibrary(); // gone (removed elsewhere, or aged out)
   if (!Array.isArray(item.blocks) || !item.blocks.length) {
-    toast("Lector couldn't open that item. It may be damaged. You can remove it from the library.");
+    toast("Lector couldn\u2019t open that item. It may be damaged. You can remove it from the library.");
     return refreshLibrary();
   }
   item = (await rereadStalePdf(id, item, { fromStart, token })) ?? item;
@@ -696,32 +712,17 @@ async function openRecentCore(id, { fromStart, token }) {
   history.save({ kind: item.kind, url: item.url, title: item.title, source: item.source, blocks: item.blocks, notes: item.notes, sentences: item.sentences, cover: item.cover, origin: item.origin, pdf: item.pdf, author: item.author, book: item.book }).then(() => syncShortcuts()).catch(() => {});
 }
 
-const ERRORS = {
-  'bad-url': ["That doesn't look like a web address Lector can open.", false],
-  offline: ["Couldn't reach that page. Check your connection, or copy the text and paste it into Lector.", true],
-  'not-html': ["That link isn't a web page Lector can read yet.", false],
-  'too-big': ['That page is too big for Lector to read.', false],
-  'no-text': ["Lector couldn't find any text on that page.", false],
-  // documents
-  scanned: ["This PDF is pictures of pages, not text. Reading scanned pages is part of the Android app.", false],
-  drm: ["This book is protected by its publisher, so Lector can't read it. Nothing has changed: it still opens in the app you bought it from.", false],
-  unsupported: ['Lector can read PDF, books (EPUB, Kindle, FB2, CBZ), Word (.docx) and text files.', false],
-  'doc-too-big': ['That file is too big for Lector to read. The limit is 60 MB.', false],
-  'doc-empty': ["Lector couldn't find any text in that file.", false],
-  'no-words': ["Lector couldn't find any words in those pages.", false],
-  unreadable: ["Lector couldn't open that file. It may be damaged.", false],
-  password: ["This PDF is password-protected, so Lector can't open it.", false],
-  slow: ['That is taking too long, so Lector stopped. Try again, or open a smaller file.', true],
-};
 const DOC_ERROR_KEY = { 'too-big': 'doc-too-big', 'no-text': 'doc-empty' };
 function showError(code, detail, token) {
   if (token !== openToken) return;
   controller.stop();
   surface.clear();
   keepAlive = false;
-  const [message, retry] = code === 'http' ? [`That page didn't open (error ${detail || 'unknown'}).`, true] : ERRORS[code] ?? ['Something went wrong opening that page.', true];
+  const e = describeError(code, detail);
   // "Try again" only when there is something to try again with (a page address); a file is opened again from the Add sheet.
-  reader.setStatus({ kind: 'error', message, retry: Boolean(retry && retryFn) });
+  reader.setHeader('', 'Could not open');
+  reader.setNotice('');
+  reader.setStatus({ kind: 'error', title: e.title, message: e.reason, icon: e.icon, steps: e.steps, retry: Boolean(retryFn) });
   showView('reader');
 }
 
@@ -1948,38 +1949,48 @@ function openOverflow() {
   const doc = controller.doc;
   if (!doc) return;
   const hasNotes = currentItem?.kind === 'document' || Boolean(currentItem?.notes);
-  openActionList({
-    title: 'More',
-    items: [
-      reader.mode === 'book' && reader.book.toc.length
-        ? { icon: 'list', label: 'Contents', onSelect: () => openBookContents({ toc: reader.book.toc, now: '', onGo: async (href) => { const i = await reader.book.goToHref(href); if (i >= 0) goTo(i); } }) }
-        : { icon: 'list', label: 'Contents', onSelect: () => openContents({ doc, index: controller.index, pageMap, onJump: (i) => goTo(i) }) },
-      pageMap.maxPage > 1 && pageMap.known ? { icon: 'file', label: 'Go to page', onSelect: () => openGoToPage({ pages: pageMap.maxPage, page: pageMap.pageOfSentence[controller.index] || 1, onGo: goToPage }) } : null,
-      reader.mode === 'book' ? { icon: 'file', label: 'Go to location', onSelect: () => {
+  const book = reader.mode === 'book';
+  const goKind = book ? 'location' : pageMap.maxPage > 1 && pageMap.known ? 'page' : null;
+  const on = {
+    contents: () => (book && reader.book.toc.length
+      ? openBookContents({ toc: reader.book.toc, now: '', onGo: async (href) => { const i = await reader.book.goToHref(href); if (i >= 0) goTo(i); } })
+      : openContents({ doc, index: controller.index, pageMap, onJump: (i) => goTo(i) })),
+    goTo: () => {
+      if (book) {
         const total = bookWhere?.total > 1 ? bookWhere.total : 100;
         openGoToPage({ title: 'Go to location', noun: 'place', pages: total, page: Math.max(1, Math.round((bookWhere?.fraction ?? 0) * total)) || 1, onGo: async (n) => { const i = await reader.book.goToFraction((n - 1) / Math.max(1, total - 1)); if (i >= 0) goTo(i); } });
-      } } : null,
-      { icon: 'bookmark', label: 'Bookmarks and highlights', onSelect: () => openNotes() },
-      { icon: 'search', label: 'Search in text', onSelect: () => openSearchSheet({ find: (q) => findInDocument(doc, q), onJump: goTo }) },
-      { icon: 'bookmark', label: 'Add bookmark', onSelect: () => addBookmark() },
-      { icon: 'share', label: 'Share a passage', detail: 'A card, an audio clip, a video, or the text with its source.', onSelect: () => openShare(controller.index) },
-      currentId ? { icon: 'shelf', label: 'Add to shelf', onSelect: () => openShelves([currentId]) } : null,
-      ...(currentId ? [
-        { icon: 'playNext', label: 'Play next', detail: 'Reads this again right after it ends.', onSelect: () => queueItems([currentId], 'next') },
-        upNext.has(currentId)
-          ? { icon: 'x', label: 'Remove from Up next', onSelect: () => removeQueued(currentId) }
-          : { icon: 'listEnd', label: 'Add to end of Up next', onSelect: () => queueItems([currentId], 'end') },
-      ] : []),
-      { icon: 'queue', label: 'Show Up next', onSelect: () => openQueue() },
-      exporter.supported ? { icon: 'voice', label: 'Export as audiobook', detail: 'One audio file, with chapters.', onSelect: () => exportAudiobook() } : null,
-      controller.kind === 'native' ? { icon: 'voice', label: 'Voice', onSelect: () => openVoices() } : null,
-      { icon: 'timer', label: 'Sleep timer', detail: sleep ? (sleep.section !== undefined ? 'Pauses at the end of the section.' : 'Running.') : 'Off', onSelect: () => openSleep() },
-      { icon: 'focus', label: 'Hide the bars', detail: 'Tap the space around the text to bring them back.', onSelect: () => reader.setFocus(true) },
-      hasNotes ? { icon: 'aside', label: 'What was set aside', onSelect: () => openSetAside() } : null,
-      { icon: 'graduation', label: 'Academic mode', detail: 'Skips citations, bracketed numbers and web addresses.', switch: { value: academic, onChange: (on) => setAcademic(on) } },
-      currentItem?.kind !== 'document' || currentItem?.url ? { icon: 'share', label: 'Share', onSelect: () => shareCurrent() } : null,
-      { icon: 'trash', label: 'Remove from library', danger: true, onSelect: () => currentId && removeItems([currentId], { leave: true }) },
-    ].filter(Boolean),
+      } else {
+        openGoToPage({ pages: pageMap.maxPage, page: pageMap.pageOfSentence[controller.index] || 1, onGo: goToPage });
+      }
+    },
+    notes: () => openNotes(),
+    search: () => openSearchSheet({ find: (q) => findInDocument(doc, q), onJump: goTo }),
+    bookmark: () => addBookmark(),
+    sharePassage: () => openShare(controller.index),
+    shareWhole: () => shareCurrent(),
+    audiobook: () => exportAudiobook(),
+    shelf: () => openShelves([currentId]),
+    queue: () => (upNext.has(currentId) ? removeQueued(currentId) : queueItems([currentId], 'end')),
+    hideBars: () => reader.setFocus(true),
+    academic: (v) => setAcademic(v),
+    setAside: () => openSetAside(),
+    remove: () => currentId && removeItems([currentId], { leave: true }),
+  };
+  openActionList({
+    title: 'More',
+    items: moreMenuItems({
+      hasContents: true,
+      goTo: goKind,
+      canAudiobook: exporter.supported,
+      canShareWhole: currentItem?.kind !== 'document' || Boolean(currentItem?.url),
+      canShelve: Boolean(currentId),
+      canQueue: Boolean(currentId),
+      queued: Boolean(currentId) && upNext.has(currentId),
+      academic,
+      hasSetAside: hasNotes,
+      canRemove: true,
+      on,
+    }),
   });
 }
 
@@ -2041,8 +2052,6 @@ async function shareCurrent() {
 function openQuick() {
   openQuickSheet({
     prefs,
-    speed: controller.speed,
-    onSpeed: (v) => setSpeed(v),
     onPrefs: (patch) => applyPrefsPatch(patch),
     onMore: () => openSettings('reader'),
     view: isPdfItem() ? reader.mode : isBookItem() ? (reader.mode === 'book' ? 'pages' : 'text') : null,
@@ -2069,6 +2078,8 @@ function buildOptions(into, collapse) {
     onKeepScreenOn: native ? (on) => applyPrefsPatch({ keepScreenOn: on }) : null,
     sleepLabel: sleep ? (sleep.section !== undefined ? 'End of section' : 'Running') : 'Off',
     onSleep: () => openSleep(),
+    onUpNext: currentId ? () => openQueue() : null,
+    upNextLabel: upNext.list().length ? `${upNext.list().length} queued` : 'Nothing queued',
     ...optionsOverride,
   });
 }
@@ -2161,8 +2172,7 @@ async function saveForLater(input) {
     await history.save({ ...entry, sentences: doc.sentences.length });
   } catch (e) {
     const code = e instanceof ArticleError || e instanceof DocumentError ? (DOC_ERROR_KEY[e.code] ?? e.code) : 'unknown';
-    const [message] = code === 'http' ? [`That page didn't open (error ${e.detail || 'unknown'}).`] : ERRORS[code] ?? ['Something went wrong opening that page.'];
-    toast(message);
+    toast(describeError(code, e?.detail).message);
     return;
   }
   await refreshLibrary();
@@ -2398,7 +2408,7 @@ function goBack() {
   if (closePopover()) return;
   if (closeTop()) return;
   if (view === 'reader' && reader.collapsePanel({ restoreFocus: true })) return;
-  if (view === 'settings') return closeSettings();
+  if (view === 'settings') return settings.up() || closeSettings();
   if (view === 'reader') {
     if (reader.focus) return reader.setFocus(false);
     return showHome();
@@ -2418,7 +2428,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
   } else if (view === 'settings') {
     e.preventDefault();
-    closeSettings();
+    if (!settings.up()) closeSettings();
   }
 });
 
